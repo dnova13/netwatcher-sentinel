@@ -30,3 +30,6 @@ CLAUDE.md
 
 # 증거 파일 (filesystem 저장소)
 /data/
+
+# 세션 이어하기 메모 (개인용)
+session.md
