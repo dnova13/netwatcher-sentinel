@@ -1,0 +1,102 @@
+# 인프라: docker compose up -d
+# 앱까지 컨테이너로: docker compose --profile app up -d --build
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sentinel
+      POSTGRES_PASSWORD: sentinel
+      POSTGRES_DB: sentinel
+      DASHBOARD_RO_PASSWORD: ${DASHBOARD_RO_PASSWORD:-dashboard}
+    ports:
+      - "5452:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentinel -d sentinel"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]   # 재시작해도 큐 작업 유지
+    ports:
+      - "6389:6379"
+    volumes:
+      - redisdata:/data
+
+  # 증거 파일 저장소 (S3 호환, 오브젝트 잠금). 콘솔: http://localhost:9011
+  # MinIO 는 2025-10 부터 Docker Hub 무료 이미지를 내지 않아 Chainguard 재빌드 이미지를 쓴다
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-sentinel}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-sentinel-minio-secret}
+    ports:
+      - "9010:9000"
+      - "9011:9001"
+    volumes:
+      - miniodata:/data
+
+  metabase:
+    image: metabase/metabase:latest
+    restart: unless-stopped
+    environment:
+      MB_DB_FILE: /metabase-data/metabase.db
+    ports:
+      - "3001:3000"
+    volumes:
+      - metabasedata:/metabase-data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    profiles: ["app"]
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://sentinel:sentinel@postgres:5432/sentinel
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT_URL: http://minio:9000
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    ports:
+      - "8010:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  worker:
+    profiles: ["app"]
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://sentinel:sentinel@postgres:5432/sentinel
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT_URL: http://minio:9000
+    command: ["python", "-m", "workers.run_worker", "evidence", "collect", "classify"]
+    depends_on: [api]
+
+  scheduler:
+    profiles: ["app"]
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://sentinel:sentinel@postgres:5432/sentinel
+      REDIS_URL: redis://redis:6379/0
+    command: ["python", "-m", "workers.scheduler"]
+    depends_on: [api]
+
+volumes:
+  miniodata:
+  pgdata:
+  redisdata:
+  metabasedata:

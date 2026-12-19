@@ -1,0 +1,63 @@
+[project]
+name = "netwatcher-sentinel"
+version = "0.1.0"
+description = "댓글 감정 모니터링 및 증거 수집 시스템"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
+    "redis>=5.2",
+    "rq>=2.0",
+    "apscheduler>=3.10,<4",
+    "httpx>=0.27",
+    "tenacity>=9.0",
+    "openai>=1.55",
+    "pyyaml>=6.0",
+    "structlog>=24.4",
+    "pyjwt>=2.10",
+    "argon2-cffi>=23.1",
+    "selectolax>=0.3",
+    "anthropic>=2.23.0",
+    "boto3>=1.45.5",
+    "asn1crypto>=1.5.1",
+    "playwright>=1.66.1",
+    "python-multipart>=0.0.37",
+]
+
+[dependency-groups]
+dev = [
+    "fakeredis[lua]>=2.41.0",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "respx>=0.21",
+    "ruff>=0.8",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["docs"]   # 문서의 코드 예시는 읽기 좋게 둔다
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI 의 Query()/Depends() 기본값 관례 허용
+extend-immutable-calls = ["fastapi.Query", "fastapi.Depends"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "collectors", "classifiers", "workers"]
