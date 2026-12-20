@@ -1,7 +1,7 @@
 # netwatcher-sentinel — 댓글·글 감정 모니터링 및 증거 수집 시스템 설계서 v3
 
 > 용도: 구현의 기준 문서. 1~2장은 기획, 3장 이후는 기술 설계.
-> 작성일: 2026-12-18 / 수정일: 2026-12-19 / 상태: v3 (저장 모드·로그인·분석 단위 반영, 4단계 수집 범위 조사, 5단계 증거·분류 모델 구현 메모 반영, 미결정 사항은 17장)
+> 작성일: 2026-12-18 / 수정일: 2026-12-19 / 상태: v3 (저장 모드·로그인·분석 단위 반영, 4단계 수집 범위 조사, 5·6단계 구현 메모 반영, 미결정 사항은 17장)
 
 ---
 
@@ -10,8 +10,11 @@
 | 버전 | 날짜 | 내용 |
 |---|---|---|
 | v1 | 2026-12-18 | 초안 |
-| v2 | 2026-12-18 | 수집 대상 확정(블라인드 제외), 범용 사이트 자동 분석 추가, 무료 클라우드 API 중심 모델 풀, 배치 분류, 작성자 원본 처리·HMAC·본문 스냅샷, 테이블 추가, 구현 순서 조정 |
-| v3 | 2026-12-19 | 저장 모드 2가지(db/local), JWT 로그인과 사용자별 완전 분리, 분석 단위 재정의(댓글/게시판 글), 분석 1회 최대 1,000건, React 화면 앞당김, local 모드 고소 후보 목록, 구현 순서 재조정 |
+| v2 | 2026-12-18 | 수집 대상 확정(블라인드 제외), 무료 클라우드 API 중심 모델 풀, 배치 분류, 작성자 원본 처리·HMAC·본문 스냅샷, 테이블 추가, 구현 순서 조정 |
+| v3 | 2026-12-19 | 저장 모드 2가지(db/local), JWT 로그인과 사용자별 완전 분리, 분석 단위 재정의(댓글/게시판 글), 분석 1회 최대 1,000건, React 화면 앞당김, local 모드 법적 검토 목록, 구현 순서 재조정 |
+| v3 보완 | 2026-12-19 | 6단계 구현 반영: 직접 붙여넣기(9.5), 합의 흐름과 무료 모델 교체, 정답 세트 테이블 |
+| v3 보완 | 2026-12-19 | 관리자 페이지(12.1): 로컬 AI 선택, 클라우드 키 암호화 저장, 순서, 유료 비용 한도. `app_settings` 테이블 |
+| v3 보완 | 2026-12-20 | 링크를 기본으로, 링크로 안 되면 상세한 이유와 붙여넣기 안내(5.5), local 모드 붙여넣기(9.6), DC 글 댓글 |
 
 ---
 
@@ -21,17 +24,20 @@
 - 유튜브, 네이버 뉴스, 다음 뉴스, 커뮤니티(DC, 루리웹, 에펨코리아) 댓글과 게시판 글의 감정(긍정/부정 + 세부 감정)을 측정하고 추이를 분석한다.
 - 분석 결과는 사용자별 화면에서 사이트별 차트와 목록으로 보여준다.
 - 도를 넘는 댓글(모욕, 명예훼손 의심, 협박 등)을 선별해 고소 검토용 증거로 보존한다.
-- 위 목록에 없는 사이트도 **게시글 링크만 주면** 댓글 구조를 자동 분석해 수집한다 (사람이 1회 확인).
+- 링크로 읽을 수 없는 사이트는 사용자가 복사해 붙여넣은 글을 분석한다.
 
 ### 1.2 수집 대상
+
+사용자가 링크를 넣고 누를 때 한 번만 읽는다. 링크로 읽을 수 없는 사이트는 이유를 보여주고 붙여넣기(5.5, 9.5, 9.6)로 분석한다.
+
 | 구분 | 대상 | 방식 |
 |---|---|---|
 | 동영상 | YouTube | 공식 Data API v3 |
-| 뉴스 | 네이버 뉴스, 다음 뉴스 | **보류** (robots.txt 가 자동 수집을 막음, 5.3) |
+| 뉴스 | 네이버 뉴스, 다음 뉴스 | **붙여넣기** (robots.txt 가 자동 접속을 금지, 5.3) |
 | 커뮤니티 | 루리웹 | HTML 어댑터 (게시판 글, 글 댓글) |
-| 커뮤니티 | DC인사이드 | HTML 어댑터 (갤러리 글만, 글 댓글은 보류) |
-| 커뮤니티 | 에펨코리아 | **보류** (robots.txt 가 자동 수집을 막음) |
-| 기타 | 링크로 등록한 임의 사이트 | 범용 추출기 (5.4) |
+| 커뮤니티 | DC인사이드 | 갤러리 글은 HTML 어댑터, 글 댓글은 헤드리스 브라우저로 화면을 읽음. 이용약관 제16조가 동의 없는 크롤링을 금지하지만 사용자가 알고 쓰기로 함(2026-12-20) |
+| 커뮤니티 | 에펨코리아 | **붙여넣기** (robots.txt 가 자동 접속을 금지) |
+| 기타 | 그 밖의 사이트 | 붙여넣기 |
 
 ### 1.3 분석 단위 (v3)
 
@@ -52,8 +58,8 @@
 |---|---|---|
 | 결과 저장 | 서버 PostgreSQL | 사용자 브라우저(IndexedDB) |
 | 사용자 구분 | JWT 로그인 계정별, **완전 분리**(같은 링크라도 사용자마다 따로 수집, 공유 안 함) | 브라우저(PC)별 |
-| 수집 방식 | 링크 등록 후 주기 감시(스케줄러) | 사용자가 [분석]을 누를 때마다 1회 분석, 결과는 스냅샷으로 쌓임 |
-| 고소 후보 | 목록 + 증거 보존(캡처, 해시, 시점 증명, 변조 방지 저장) | 목록만 (원문, 닉네임, 링크, 수집 시각, 사유를 브라우저에 저장하고 내보내기) |
+| 글을 넣는 방법 | 직접 붙여넣기(9.5) | 링크 또는 붙여넣기. [분석]을 누를 때마다 1회, 결과는 스냅샷으로 쌓임 |
+| 법적 검토 | 목록 + 증거 보존(캡처, 해시, 시점 증명, 변조 방지 저장) | 목록만 (원문, 닉네임, 링크, 수집 시각, 사유를 브라우저에 저장하고 내보내기) |
 | Metabase | 관리자용으로 사용 가능 | 사용 안 함 |
 
 ### 1.5 규모 기준
@@ -77,7 +83,7 @@
 4. **클라우드 모델로 보내는 payload에는 익명화된 본문과 최소 맥락만 넣는다.** 아이디, 닉네임, URL, 댓글 ID는 넣지 않는다. 무료 API와 해외(중국 포함) 서버 API도 같은 조건이다.
 5. 사이트 구조 분석을 외부 모델에 맡길 때는 닉네임, IP, 본문 텍스트를 가린 **HTML 구조만** 보낸다.
 6. 모든 판정에는 공급자, 모델, 버전, 프롬프트 버전, 실행 모드를 기록해 재현 가능하게 한다.
-7. **local 모드에서 서버는 아무것도 저장하지 않는다.** 수집·분류 결과는 스트림으로 흘려보내고 브라우저가 저장한다. 서버에 남는 것은 무료 API 한도 카운터(Redis)뿐이다.
+7. **local 모드에서 서버는 저장하지 않는다.** 분석은 서버가 뒤에서 돌리고, 결과는 브라우저가 받아 갈 때까지만 메모리에 둔다(끝난 뒤 최대 24시간). 파일이나 DB 에는 쓰지 않는다. 보관은 브라우저가 한다. 작성자 표기는 법적 플래그가 붙은 항목만 내려준다.
 8. db 모드에서 사용자는 자기 데이터만 볼 수 있다. 모든 조회는 소유자 검사를 거친다.
 
 ---
@@ -85,8 +91,8 @@
 ## 3. 시스템 아키텍처
 
 ```
-[Scheduler] → [Collector] ─┬─ 전용 어댑터 (youtube, naver, daum, dc, ruliweb, fmkorea)
-                           └─ 범용 추출기 ← site_profiles ← [Site Learner]
+[링크] → [Collector: youtube, dc, ruliweb] ─┐
+[붙여넣기] ─────────────────────────────────┤   (db 모드는 지금 붙여넣기만)
                                   ↓
                         raw 저장 (Postgres)
                                   ↓ 신규·수정 댓글 이벤트
@@ -106,19 +112,19 @@
 
 **db 모드**: 위 구조 + 로그인 + 사용자별 데이터
 ```
-로그인 → 링크 등록 → 주기 수집(스케줄러·RQ) → 분류 → PostgreSQL → React 대시보드
+로그인 → 직접 붙여넣기 → 분류(RQ) → PostgreSQL → React 대시보드
 ```
 
-**local 모드**: 서버는 무저장, 요청할 때만 분석 (스케줄러·워커·PostgreSQL 불필요)
+**local 모드**: 서버는 저장하지 않고, 요청할 때만 분석 (워커·PostgreSQL 불필요)
 ```
-React [분석] → POST /analyze/stream → 서버가 수집·분류 → SSE로 진행 상황과 결과 전송
-→ 브라우저 IndexedDB 저장 → 대시보드
+React [분석] → POST /analyze/jobs → 작업 번호 → 서버가 뒤에서 수집·분류 (결과는 메모리)
+→ 브라우저가 1초마다 물어봄 → 끝나면 IndexedDB 저장, 서버에서 삭제 → 대시보드
 ```
 
 ### 3.2 워커
 
-- 워커 종류: `collect`, `classify`, `evidence`(우선순위 큐), `site_learn`. db 모드에서만 쓴다.
-- Playwright를 쓰는 워커(`evidence`, `site_learn`, 일부 `collect`)는 동시 실행 2~3개로 제한한다.
+- 워커 종류: `classify`, `evidence`(우선순위 큐). db 모드에서만 쓴다.
+- Playwright를 쓰는 워커(`evidence`)는 동시 실행 2~3개로 제한한다.
 
 ---
 
@@ -133,7 +139,7 @@ React [분석] → POST /analyze/stream → 서버가 수집·분류 → SSE로 
 | DB | PostgreSQL 16 | jsonb, 배열, materialized view |
 | ORM/마이그레이션 | SQLAlchemy 2.0 (async) + Alembic | 마이그레이션 이력 관리 |
 | 큐 | Redis + RQ | 규모상 충분, 단순함, 재시도 지원 |
-| 스케줄러 | APScheduler (별도 프로세스) | 대상별 poll_interval |
+| 예약 작업 | APScheduler (별도 프로세스) | 실패한 분류·증거 재시도, 집계 뷰 갱신, 만료 데이터 정리 |
 | HTTP 수집 | httpx (async) | API형 엔드포인트 |
 | 브라우저 | Playwright (Chromium, headless) | 렌더링, 네트워크 감청, 캡처 |
 | HTML 파싱 | selectolax | 빠른 CSS 선택자 파싱 |
@@ -147,7 +153,7 @@ React [분석] → POST /analyze/stream → 서버가 수집·분류 → SSE로 
 | 대시보드 | Metabase | 빠른 시작 |
 | 검토 UI | React + Vite + TypeScript + TanStack Table/Query | 직접 제어 |
 | 인증 (v3) | PyJWT + argon2-cffi | 액세스 토큰(짧게) + httpOnly 쿠키 갱신 토큰, 비밀번호 argon2 해시 |
-| 실시간 전송 (v3) | SSE (Server-Sent Events) | local 모드 분석 진행·결과 스트림 |
+| 진행 상황 (v3) | 작업 번호로 1초마다 조회 | local 모드. 새로고침이나 연결 끊김 뒤에도 같은 방법으로 이어진다 |
 | 브라우저 저장 (v3) | IndexedDB (Dexie.js) | localStorage(약 5MB)보다 용량이 커서 1,000건 분석을 여러 번 쌓을 수 있음 |
 | 차트 (v3) | Recharts | 감정 비율, 일별 추이, 세부 감정 분포 |
 | 테스트 | pytest, pytest-asyncio, respx | httpx 모킹, 픽스처 기반 |
@@ -175,14 +181,11 @@ class Adapter(Protocol):
   - 게시판 수집: 게시판 링크 → 글 목록 (`kind=post`, 기본은 제목만)
 - 모든 수집은 `limit`(기본 1,000)을 받아 최신순으로 그만큼만 가져온다.
 
-### 5.2 2층 구조와 URL 처리 흐름
+### 5.2 URL 처리 흐름
 ```
-URL 입력 (POST /targets)
-  → 정규화
-  → 도메인 판별
-     ├ 전용 어댑터 match → 바로 수집
-     ├ site_profiles(status=verified) 존재 → 범용 추출기로 수집
-     └ 없음 → Site Learner 작업 발행 → 미리보기 → 사람 확인 → 프로필 저장 → 수집
+링크 입력 (POST /analyze/jobs)
+  → 전용 어댑터가 있으면: robots.txt 확인 → 한 번 읽기 → 분류
+  → 없거나 막혔으면: 이유를 돌려주고 붙여넣기 안내 (5.5)
 ```
 
 ### 5.3 플랫폼별 방식과 주의점
@@ -194,44 +197,36 @@ URL 입력 (POST /targets)
 | 네이버 뉴스 | `n.news.naver.com`, `apis.naver.com` 모두 `Disallow: /` | commentBox JSON API | 보류 |
 | 다음 뉴스 | `v.daum.net`, `news.daum.net` `Disallow: /` | 익명 토큰 + 내부 API | 보류 |
 | 에펨코리아 | `Disallow: /` | - | 보류 |
-| DC인사이드 | 허용, 일부 갤러리만 금지 | 글 댓글은 내부 AJAX API 로만 | 갤러리 목록만 구현 |
+| DC인사이드 | 허용, 일부 갤러리만 금지 | 스크립트가 실행돼야 나옴 | 갤러리 목록(HTML) + 글 댓글(헤드리스 브라우저로 화면의 쪽 번호를 눌러 읽음, 최대 10쪽) |
 | 루리웹 | 허용, 일부 검색·정렬 파라미터만 금지 | 글 페이지 HTML (첫 댓글 페이지) | 게시판 글 + 글 댓글 구현 |
 
-- **공통 HTTP 계층** (`collectors/http.py`): 요청 전 robots.txt 확인(`*`·`$` 와일드카드, 가장 긴 규칙 우선, 6시간 캐시, 서버 오류면 전부 금지로 간주), 사이트별 최소 간격 `HTTP_REQUEST_INTERVAL`(기본 1초, Crawl-delay 가 더 길면 그것), 403·429·작은 캡차 화면은 **우회하지 않고 멈춤**. robots 금지면 감시를 끄고, 차단이면 6시간 뒤 재시도.
-- **DC인사이드**: 갤러리 목록(일반·마이너·미니) 행의 `data-no`, 제목, `data-nick`/`data-uid`(고닉 ID)/`data-ip`(유동 IP 앞자리, 화면 표기 그대로), 작성 시각(`title`). 공지·설문·광고 행 제외, 페이지당 50개. 글 링크는 이유를 알려주고 등록을 거절한다.
+- **공통 HTTP 계층** (`collectors/http.py`): 요청 전 robots.txt 확인(`*`·`$` 와일드카드, 가장 긴 규칙 우선, 6시간 캐시, 서버 오류면 전부 금지로 간주), 사이트별 최소 간격 `HTTP_REQUEST_INTERVAL`(기본 1초, Crawl-delay 가 더 길면 그것), 403·429·작은 캡차 화면은 **우회하지 않고 멈춤**. robots.txt 를 읽지 못한 경우(연결 실패, 5xx)도 접속하지 않지만, 금지와 구분해서 알린다.
+- **DC인사이드**: 갤러리 목록(일반·마이너·미니) 행의 `data-no`, 제목, `data-nick`/`data-uid`(고닉 ID)/`data-ip`(유동 IP 앞자리, 화면 표기 그대로), 작성 시각(`title`). 공지·설문·광고 행 제외, 페이지당 50개. 글 댓글은 이모티콘만 있는 댓글·삭제된 댓글·광고를 뺀다.
 - **루리웹**: 글 페이지의 `tr.comment_element`(베스트 중복 제외, 답글은 바로 앞 원댓글에 연결), 닉네임, 회원번호(`member_srl`), 시각. 다음 댓글 페이지는 스크립트로만 불러오므로 첫 페이지만 읽고 `complete=False`. 게시판은 `?page=N` 목록.
 - **게시판 본문** (`BOARD_INCLUDE_BODY=true`): 글마다 요청이 1번 더 든다 (1,000개면 1초 간격으로 약 17분).
 - 모든 어댑터는 실제 구조를 본뜬 가짜 HTML 픽스처로 테스트한다 (실제 이용자 글은 저장하지 않음).
 
-### 5.4 범용 사이트 자동 분석 (Site Learner)
-1. Playwright(headless Chromium)로 게시글을 연다. 네트워크 응답을 감청하고, 스크롤과 "댓글 더보기" 클릭으로 지연 로딩을 유도한다.
-2. 아래 순서로 댓글 위치를 찾는다.
-   | 순위 | 방식 | 내용 |
-   |---|---|---|
-   | ① | 네트워크 JSON | 작성자·본문·시간처럼 보이는 필드가 반복되는 배열을 가진 응답을 찾는다. 찾으면 그 요청 주소와 필드 경로를 규칙으로 저장 |
-   | ② | DOM 반복 구조 | JS 실행 후 HTML에서 같은 구조가 반복되고 텍스트·시간·닉네임을 포함한 영역을 댓글 목록으로 추정 |
-   | ③ | LLM 선택자 추론 | 마스킹한 HTML 구조를 LLM에 주고 댓글 영역/작성자/본문/시간/페이지 넘김 선택자를 JSON으로 받음 |
-3. 마스킹: ③에서 외부 모델에 보낼 때 텍스트 노드는 `[TEXT]`, 닉네임·IP 후보는 `[NICK]`, `[IP]`로 치환하고 태그·클래스·속성 구조만 남긴다.
-4. 검증: 규칙을 실제로 실행해 댓글 ≥ 1건, 본문 비어 있지 않음, 작성자 존재를 확인.
-5. 결과:
-   | 결과 | 처리 |
-   |---|---|
-   | 찾음 | 미리보기(작성자/본문/시간 표)를 보여주고 사람이 [맞음] → `status=verified` |
-   | 애매함 | 후보 2~3개를 보여주고 사람이 선택 |
-   | 실패 | 사유 기록 (로그인 필요, 차단, 댓글 없음, iframe 외부 댓글). 전용 어댑터 개발 또는 수동 캡처 업로드로 대응 |
-6. 규칙 확정 후 평소 수집은 가능하면 httpx로 JSON 주소를 직접 호출해 가볍게 처리한다.
-7. 운영 중 0건 수집이나 필수 필드 누락이 반복되면 `status=broken`으로 바꾸고 재학습 경보.
-
-### 5.5 감시 단위
-- **게시글 단위**: 등록한 영상·게시글·뉴스 링크의 댓글을 추적.
-- **게시판 단위** (v3): 게시판 링크를 등록하면 그 게시판의 최신 글(기본은 제목만)을 분석한다. 게시판의 글을 각각 감시 대상으로 펼치지는 않는다.
-
-### 5.6 동작 규칙
-- 스케줄: 대상별 `poll_interval`. 최근 게시글은 짧게(예: 10분), 오래된 것은 길게(예: 6시간), 일정 기간이 지나면 중단.
+### 5.4 동작 규칙
 - 업서트: `(post_id, external_id)` 유니크. 본문 해시가 바뀌면 `comment_versions`에 새 버전 추가, `current_version` 증가, 재분류 이벤트 발행.
 - 삭제 감지: **법적 후보와 최근 게시글에 한해** 목록에서 사라지면 `check_exists` 확인 후 `deleted_at` 기록.
 - 작성자 처리: `author_key = HMAC-SHA256(secret, platform + ":" + author_platform_id 또는 표기)`. 원본 표기는 `comment_authors_raw`에 저장하고 30일 후 삭제.
 - 예의: 도메인별 요청 간격, User-Agent, 동시성 제한. 정상 접근이 가능한 공개 페이지만 수집.
+
+### 5.5 링크로 읽지 못할 때
+
+링크가 기본이고 붙여넣기는 대안이다. 서버는 실패를 `reason`(`collectors/base.py` 의 `FailReason`)으로 나눠 상세 이유와 함께 보내고, 화면은 그에 맞는 안내를 보여준다(`web/src/local/linkFailure.ts`).
+
+| reason | 상황 | 안내 |
+|---|---|---|
+| `robots_site`, `robots_page` | robots.txt 가 사이트 전체 또는 이 주소를 금지 | 붙여넣기 권장 |
+| `blocked`, `captcha` | 사이트가 거절(403·429)하거나 사람인지 확인을 요구 | 붙여넣기 권장 |
+| `unknown_site`, `unsupported_page` | 읽는 방법이 없는 사이트나 주소 | 붙여넣기 권장 |
+| `layout` | 화면 구조를 알아보지 못함 | 붙여넣기 권장 |
+| `not_found`, `comments_off` | 글이 없거나 댓글을 막아 둠 | 주소 확인, 다른 글 |
+| `network`, `site_error` | 연결 실패, 사이트 오류 | 잠시 뒤 다시 |
+| `api_key`, `quota` | API 키나 하루 한도 문제 | 설정 확인, 내일 다시 |
+
+네이버·다음 뉴스와 에펨코리아는 서버에 묻지 않고 바로 안내한다.
 
 ---
 
@@ -335,11 +330,11 @@ class Classifier(Protocol):
 | 구분 | 공급자 | 역할 | 비고 |
 |---|---|---|---|
 | 무료 | **Groq** (`gpt-oss-120b` 등) | 기본 분류 (single) | 빠름, 한도 명확 |
-| 무료 | **OpenRouter** `:free` 모델 (Qwen, DeepSeek 등) | parallel 비교 | 하루 50회. $10 이상 충전 계정은 1,000회 |
+| 무료 | **OpenRouter** `:free` 모델 (`nvidia/nemotron-3.5-super-vl`, `prime-intellect/intellect-4`. 2026-12-19 실측으로 선정. `glm-5.3`·`gemma-4-31b-it` 무료판은 계속 거절) | parallel 비교 | 하루 50회. $10 이상 충전 계정은 1,000회 |
 | 무료 | **Z.ai** GLM-4.7-Flash | 폴백 | 상시 무료. 서버가 중국이므로 익명 본문만 |
 | 유료 | **OpenAI** | 선택 사용 (법적 재검증 등) | 키를 넣으면 동작 |
 | 유료 | **Claude** (Anthropic) | 선택 사용 (법적 재검증 등) | 키를 넣으면 동작 |
-| 로컬 | **Ollama** | 선택 사용 | 구현만 해두고 기본 경로에서는 쓰지 않음 |
+| 로컬 | **Ollama** | 마지막 예비 | `OLLAMA_BASE_URL` 이 있을 때만. 모델은 `LOCAL_AI_MODEL` 이나 관리자 페이지에서 고름. 이것만 쓰려면 `config/classifier.ollama.yaml`. 인증을 건 원격 서버는 `OLLAMA_API_KEY`(Bearer) |
 
 - Groq, OpenRouter, Z.ai, OpenAI는 OpenAI 호환 API이므로 하나의 `OpenAICompatClassifier`에 `base_url`, `api_key`, `model`만 바꿔 사용한다.
 - 모델 ID는 날짜나 버전이 포함된 고정 ID를 쓴다 (`latest` 별칭 금지). 무료 모델은 고정 ID가 없을 수 있으므로 호출 시 응답의 모델 정보를 `model_version`에 기록한다.
@@ -363,11 +358,11 @@ classifier:
   batch_size: 25
   single: {model: "groq:gpt-oss-120b"}
   parallel:
-    models: ["groq:gpt-oss-120b", "openrouter:<qwen-id>:free", "openrouter:<deepseek-id>:free"]
+    models: ["groq:gpt-oss-120b", "openrouter:nvidia/nemotron-3.5-super-vl:free", "openrouter:prime-intellect/intellect-4:free"]
   promote:
     confidence_below: 0.6
     on_legal_flag: true
-  fallback_chain: ["zai:glm-4.7-flash", "openrouter:<qwen-id>:free"]
+  fallback_chain: ["zai:glm-4.7-flash", "zai:glm-4.5-flash", "ollama:qwen3:4b-instruct"]
   legal_reverify: "anthropic:<날짜고정ID>"      # 키 없으면 비활성
   overrides:
     - match: {source: "fmkorea"}
@@ -382,7 +377,7 @@ providers:
   anthropic:  {api_key_env: ANTHROPIC_API_KEY}
   ollama:     {base_url: "http://localhost:11434"}
 budget:
-  daily_calls: {groq: 900, openrouter: 45, zai: 5000}
+  daily_calls: {groq: 90, openrouter: 45, zai: 5000}
   daily_paid_usd: 1.0
   on_exceed: next_in_fallback_chain
 ```
@@ -399,12 +394,17 @@ budget:
 - `BudgetGate`: 무료 공급자는 `daily_calls`, 유료(anthropic·openai)는 `daily_paid_usd` 와 `pricing` 단가표. 단가표에 없는 유료 모델은 부르지 않는다. 호출 비용은 `classification_runs.cost_usd` 에 남는다. db 모드는 `budget_counters`, local 모드는 Redis 카운터
 - Claude 어댑터: 공식 anthropic SDK, `claude-opus-5-5`, 구조화 출력(엄격 JSON 스키마), `effort`(분류 기본 low, 재검증 설정은 medium), 생각은 모델 기본(적응형), temperature 미전송, 안전 거부 시 서버 폴백(`server-side-fallback-2026-07-01`, `fallbacks: "default"`), 그래도 거부면 `blocked`
 - 법적 재검증: 플래그 건만 다시 판정해 최종 `legal_flag` 를 덮어쓴다. 플래그가 빠지면 `legal` 검토 항목을 `auto_cleared` 로 닫는다. 키가 없거나 실패하면 원래 판정 유지
-- Ollama: `/api/chat` + `format`(엄격 스키마). 설정만 있고 기본 경로에서는 쓰지 않는다
+- Ollama: `/api/chat` + `format`(엄격 스키마)
+
+**6단계 구현 메모 (2026-12-19)**
+- Ollama: 생각 과정을 끄고(`think: false`) 입력 길이 12,288, 배치 10건. 원격 서버의 `qwen3:8b` 실측은 10건 약 48초, 25건 약 124초(건당 약 5초). 하루 1,000건이면 약 80분
+- 분류 작업은 6분이 지나면 새 배치를 시작하지 않고 저장 후 끝낸다(작업 제한 20분). 남은 건은 스케줄러가 3분마다 이어서 넣는다
+- 폴백 순서: Groq → Z.ai `glm-4.7-flash` → Z.ai `glm-4.5-flash` → Ollama `qwen3:4b-instruct`(`OLLAMA_BASE_URL` 이 있을 때만. 10건 약 11초로 8B 의 4배 빠르고 감정 정확도는 같았다. 심한 글은 4B 가 11번 중 6번, 8B 가 8번 찾아 둘 다 믿기 어렵다). 2026-12-19 실측에서 `glm-4.7-flash` 는 서버 과부하로 계속 거절했고, `glm-4.5-flash` 는 생각 과정을 끄면 10건에 약 43초, 켜면 1분 안에 답하지 못했다. 그래서 Z.ai 는 `extra_body` 로 생각 과정을 끄고 시간 제한을 150초로 둔다
 
 ### 7.6 규모와 한도 계산 (최대 3,000건/일 기준)
 | 항목 | 계산 | 판단 |
 |---|---|---|
-| Groq single | 3,000 ÷ 25 = 120회/일 (한도 약 1,000회) | 여유 충분 |
+| Groq single | 3,000 ÷ 25 = 120회/일 (실측 한도 100회, 1분 8천 토큰, 2026-12-19) | 하루 1,000건 안팎까지. 그 이상은 폴백 모델 필요 |
 | OpenRouter parallel | 승격 건(전체의 10~20% 가정) 300~600건 ÷ 25 × 2모델 = 24~48회 | 무료 50회로 빠듯. 충전 계정이면 여유 |
 | YouTube 쿼터 | 100개당 약 1 unit → 30~60 units/일 (한도 10,000) | 여유 충분 |
 | 인프라 | Postgres, Redis, RQ 워커 1~2개, Playwright 워커 1~2개 | 일반 PC 또는 소형 서버 1대 |
@@ -446,6 +446,11 @@ else:
 if any(v.legal_flag for v in votes): create_legal_candidate(status="new")
 ```
 
+**6단계 구현 메모 (2026-12-19)**
+- 기본 모델의 판정을 한 표로 다시 쓰고 나머지 모델만 차례로 부른다. 쓸 수 있는 모델이 2개 미만이면 합의를 건너뛴다
+- 모델이 답하지 못하면 기존 판정을 그대로 두고 다음 분류 작업 때 다시 시도한다
+- 열린 검토 항목은 댓글당 1개. 사람이 정한 판정(`method='human'`)은 합의·재검증이 바꾸지 않는다
+
 ### 8.4 신뢰도
 - single 모드: 모델이 보고한 `confidence`를 승격 판단에만 사용.
 - parallel 모드: 신뢰도 = 일치 모델 수 / 유효 투표 수.
@@ -485,9 +490,9 @@ if any(v.legal_flag for v in votes): create_legal_candidate(status="new")
 원문 스냅샷, 아이디/닉네임(화면 표기 그대로, DC 유동 IP 포함), 플랫폼 작성자 ID, 작성/수집 시각, 게시글 URL, 댓글 ID/URL, 맥락, 캡처, HTML, 해시, 타임스탬프.
 중요 건은 웹페이지 공증 또는 디지털 증거 수집 서비스 병행을 검토.
 
-### 9.3 local 모드의 고소 후보 (v3)
+### 9.3 local 모드의 법적 검토 (v3)
 
-- 법적 플래그가 붙은 댓글·글을 "고소 후보" 목록으로 화면에 보여준다 (고소 당할 수 있는 심한 글).
+- 법적 플래그가 붙은 댓글·글을 "법적 검토" 목록으로 화면에 보여준다 (고소 가능성이 있을 만큼 심한 글).
 - 브라우저에 저장하는 항목: 원문, 작성자 표기(닉네임), 플랫폼 작성자 ID, 게시글·댓글 링크, 작성·수집 시각, 플래그와 사유, 판정 모델.
 - 작성자 표기는 **법적 플래그가 붙은 항목에만** 서버가 내려준다. 나머지 항목은 브라우저에도 작성자를 저장하지 않는다.
 - CSV/JSON 내보내기를 제공한다.
@@ -496,6 +501,21 @@ if any(v.legal_flag for v in votes): create_legal_candidate(status="new")
 ### 9.4 수동 보완
 - 자동 캡처가 실패한 사이트(로그인 필요, 차단)는 사람이 찍은 캡처를 업로드할 수 있다. 업로드 파일도 해시와 TSA 토큰을 똑같이 처리하고 `kind=manual_upload`로 구분한다.
 
+### 9.5 직접 붙여넣기 (6단계)
+- 링크로 읽을 수 없는 사이트용. 사용자가 본 글의 링크·제목·본문·닉네임·작성 시각을 옮겨 적고 캡처를 올린다.
+- 서버는 그 링크에 **접속하지 않는다**. robots 확인, 수집, 자동 캡처를 모두 하지 않는다.
+- 분류는 다른 글과 똑같이 한다. 사용자가 법적 문제 종류를 고르면 모델 판정을 기다리지 않고 법적 검토에 올린다(`judged_by="사용자"`, `evidence_status=skipped`).
+- 출처는 `sources.adapter='manual'`, 분석 대상은 `active=false` 로 저장한다.
+
+### 9.6 붙여넣어 분석 (local 모드, 링크로 읽을 수 없는 사이트용)
+
+- 링크와 제목은 선택이다. 링크는 나중에 원래 글을 찾아갈 때만 쓴다. 링크가 없으면 브라우저가 `paste:` 로 시작하는 이름표를 만들어 저장하고, 서버에는 보내지 않는다.- 주소로 대상을 정한다(`pageKind`): 게시글 목록이면 게시글 제목(`kind=post`), 글 하나면 댓글(`kind=comment`). 모르는 사이트는 사용자가 고르고, 정한 값도 바꿀 수 있다.
+- 게시글 목록은 작성일을 기준으로 글을 나누고 번호·말머리·조회수·추천수·공지·광고를 뺀다. 복사한 글에 링크가 있으면 글마다 원래 주소를 붙인다.
+- 사이트에서 복사한 글자를 브라우저가 댓글별로 나눈다(`web/src/local/paste.ts`). 줄 전체가 작성 시각인 곳을 기준으로 나누고, 시각이 본문 위인지 아래인지는 자동으로 정하며 사용자가 바꿀 수 있다. 시각이 없으면 빈 줄, 빈 줄도 없으면 한 줄씩 나눈다.
+- 네이버·다음 뉴스와 에펨코리아는 페이지 전체를 복사해 붙여도 된다. 댓글은 작성 시각 근처에 답글·공감 버튼이 있는 것만 고르고(`commentsInPage`), 목록은 복사한 HTML 에서 기사·글로 가는 링크의 제목만 고른다(`articlesInPage`). 서버는 접속하지 않는다.
+- 미리보기에서 잘못 나뉜 것을 뺀 뒤 `POST /analyze/jobs/paste` 로 보낸다. 서버는 링크에 접속하지 않고 저장하지 않는다. 작성자는 모델에 보내지 않으며, 법적 플래그가 붙은 댓글만 브라우저에 작성자를 남긴다.
+- 같은 링크는 앞 결과에 더한다. 댓글 ID 는 작성자·본문·정확한 작성 시각으로 만들어 중복을 거른다("3일 전"은 붙일 때마다 달라져 쓰지 않는다). "2주 전"처럼 날짜가 부정확하면 작성일을 비운다.
+
 ---
 
 ## 10. 데이터 모델 (PostgreSQL, db 모드)
@@ -503,7 +523,7 @@ if any(v.legal_flag for v in votes): create_legal_candidate(status="new")
 ### 10.0 v3 변경 요약
 
 - `watch_targets.owner_id`(필수) 추가. 링크 중복 검사는 `(owner_id, normalized_url)` 기준 → 사용자마다 같은 링크를 따로 등록할 수 있다.
-- `posts`는 감시 대상별로 따로 저장: 유니크 키를 `(source_id, external_id)`에서 `(target_id, external_id)`로 바꾸고 `target_id`를 필수로 한다.
+- `posts`는 분석 대상별로 따로 저장: 유니크 키를 `(source_id, external_id)`에서 `(target_id, external_id)`로 바꾸고 `target_id`를 필수로 한다.
 - `comments.kind`(`comment | post`) 추가. 게시판 글도 같은 테이블에 저장한다.
 - `analysis_runs` 추가: 수집·분석 1회 기록.
 
@@ -511,6 +531,11 @@ if any(v.legal_flag for v in votes): create_legal_candidate(status="new")
 - `legal_candidates`: `owner_id`(필수), `target_id`, `kind`, `platform`, `post_title`, `posted_at`, `collected_at`, `judged_by`, `evidence_status`(기본 pending), `evidence_error`, `updated_at`, 유니크 `(comment_id, version)`
 - `evidence_files`: `size_bytes`, `content_type`, `filename`, `tsa_status`(granted | failed | disabled), `tsa_time`, `uploaded_by`, `note`, `created_at`
 - `audit_log.detail`(jsonb): 변경 전후 값, 해시 등
+
+**6단계 (마이그레이션 0004)**
+- `review_queue.resolved_at`
+- `gold_items`: 정답 세트. `owner_id`, `platform`, `context`, `body`, `body_hash`, `label`, `labeled_at`. 원문이 지워져도 채점할 수 있게 본문을 복사해 둔다
+- `gold_evals`: 채점 1회. `owner_id`, `model`, `prompt_version`, `status`, `total`, `predictions`, `metrics`, `error`
 
 
 ```sql
@@ -532,31 +557,14 @@ CREATE TABLE sources (
   mode_override text                       -- NULL | single | parallel
 );
 
--- 범용 추출기 규칙
-CREATE TABLE site_profiles (
-  id serial PRIMARY KEY,
-  domain text NOT NULL,
-  extractor text NOT NULL,                 -- network | dom | llm
-  rules jsonb NOT NULL,
-  version int NOT NULL DEFAULT 1,
-  status text NOT NULL DEFAULT 'draft',    -- draft | verified | broken | failed
-  fail_reason text,
-  verified_by int REFERENCES users,
-  verified_at timestamptz,
-  created_at timestamptz DEFAULT now(),
-  UNIQUE (domain, version)
-);
-
--- 감시 대상 (게시글 링크 또는 게시판)
-CREATE TABLE watch_targets (
+-- 분석 대상 (게시글 링크 또는 게시판)
+CREATE TABLE watch_targets (              -- 일부 열 생략, 전체는 migrations/
   id serial PRIMARY KEY,
   source_id int REFERENCES sources,
   owner_id int NOT NULL REFERENCES users,  -- v3: 사용자별 완전 분리
   kind text NOT NULL,                      -- post | board
   url text NOT NULL,
   normalized_url text NOT NULL,
-  poll_interval interval NOT NULL DEFAULT '10 minutes',
-  next_poll_at timestamptz DEFAULT now(),
   active boolean DEFAULT true,
   created_by int REFERENCES users,
   created_at timestamptz DEFAULT now(),
@@ -579,7 +587,7 @@ CREATE TABLE analysis_runs (
 CREATE TABLE posts (
   id bigserial PRIMARY KEY,
   source_id int REFERENCES sources,
-  target_id int NOT NULL REFERENCES watch_targets,   -- v3: 사용자(감시 대상)별로 따로 저장
+  target_id int NOT NULL REFERENCES watch_targets,   -- v3: 사용자(분석 대상)별로 따로 저장
   external_id text NOT NULL,
   url text NOT NULL,
   title text,
@@ -723,7 +731,8 @@ CREATE TABLE audit_log (
 );
 ```
 
-- 인덱스: `comments(posted_at)`, `classification_runs(comment_id, version)`, `classification_final(polarity, decided_at)`, `legal_candidates(status)`, `review_queue(status)`, `watch_targets(next_poll_at) WHERE active`, `comment_authors_raw(expires_at)`.
+- `app_settings(key PK, value jsonb, updated_at)`: 관리자 페이지 설정 (12.1). 키는 암호문만 저장.
+- 인덱스: `comments(posted_at)`, `classification_runs(comment_id, version)`, `classification_final(polarity, decided_at)`, `legal_candidates(status)`, `review_queue(status)`, `comment_authors_raw(expires_at)`.
 - 집계 뷰: `mv_daily_sentiment(source_id, date, polarity, emotion, intensity, count)` 주기적 refresh.
 - 정리 작업: 매일 `comment_authors_raw`의 만료분 삭제. 트랙 A 원문(`comments.body`)은 N일 후 NULL 처리 (기간 미결정).
 
@@ -733,9 +742,9 @@ CREATE TABLE audit_log (
 
 | 엔드포인트 | 설명 |
 |---|---|
-| `POST /targets`, `GET /targets`, `PATCH /targets/{id}` | 감시 대상(링크) 등록, 목록, on/off |
-| `GET /sites/{domain}/profile` | 사이트 분석 결과와 미리보기 |
-| `POST /sites/{domain}/profile/verify` | 미리보기 확인(맞음/후보 선택) |
+| `GET /targets`, `GET /targets/{id}` | 내 링크 목록과 상세 |
+| `POST /manual` | 직접 붙여넣기 (9.5) |
+| `POST /analyze/jobs/paste` | local 모드 댓글 붙여넣기 분석 (9.6) |
 | `GET /stats/sentiment?from&to&source` | 감정 추이, 분포 |
 | `GET /posts`, `GET /posts/{id}/comments` | 게시글, 댓글 탐색 |
 | `GET /legal/candidates` | 법적 후보 목록 |
@@ -744,7 +753,8 @@ CREATE TABLE audit_log (
 | `POST /legal/candidates/{id}/evidence` | 수동 캡처 업로드 |
 | `GET /review/queue`, `POST /review/{id}/resolve` | 검토 큐 |
 | `GET /models/quality` | 모델별 일치율, 정확도, 호출량, 비용 |
-| `GET/PUT /settings/classifier` | 모드, 모델 설정 (변경 시 settings_history 기록) |
+| `/models/gold`, `/models/evals` | 정답 세트와 모델 채점 |
+| `/admin/*` | 관리자 페이지 (12.1). 합의 모드와 기준은 `config/classifier.yaml` 로만 바꾼다 |
 
 **v3 추가** (5단계에서 위 `/legal/candidates/*` 를 아래처럼 구현)
 
@@ -753,8 +763,10 @@ CREATE TABLE audit_log (
 | `GET /config` | 공통 | 저장 모드, 분석 상한, 게시판 본문 포함 여부, 로그인 필요 여부 (프론트가 처음에 읽음) |
 | `POST /auth/signup`, `POST /auth/login` | db | 가입, 로그인 (액세스 토큰 응답 + 갱신 토큰 httpOnly 쿠키) |
 | `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me` | db | 토큰 갱신, 로그아웃, 내 정보 |
-| `GET /legal/flagged` | db | 내 감시 대상 중 법적 플래그가 붙은 댓글·글 (작성자 표기 포함) |
-| `POST /analyze/stream` | local | 링크 1개를 수집·분류해 SSE로 전송. 서버는 저장하지 않음 |
+| `GET /legal/flagged` | db | 내 분석 대상 중 법적 플래그가 붙은 댓글·글 (작성자 표기 포함) |
+| `POST /analyze/jobs` | local | 링크 1개의 수집·분류를 뒤에서 시작하고 작업 번호를 준다 |
+| `GET /analyze/jobs/{id}` | local | 진행 상황과 결과 |
+| `DELETE /analyze/jobs/{id}` | local | 받아 간 결과 지우기, 돌고 있으면 취소 |
 | `GET /legal/candidates/{id}`, `PATCH /legal/candidates/{id}` | db | 후보 상세(증거 파일 목록), 검토 상태·메모 변경 |
 | `POST /legal/candidates/{id}/capture` | db | 증거 다시 확보 |
 | `POST /legal/candidates/{id}/files` | db | 수동 업로드 (9.4) |
@@ -762,38 +774,58 @@ CREATE TABLE audit_log (
 | `GET /legal/files/{id}/content?exp&sig` | db | filesystem 저장소용 다운로드 (서명으로만 열림) |
 
 - db 모드 API(`/targets`, `/posts`, `/stats`, `/legal`)는 로그인이 필요하고 자기 데이터만 반환한다.
-- local 모드에서는 db 모드 API를 등록하지 않고, db 모드에서는 `/analyze/stream`을 등록하지 않는다.
+- local 모드에서는 db 모드 API를 등록하지 않고, db 모드에서는 `/analyze/*`를 등록하지 않는다.
 
-`POST /analyze/stream` 이벤트 순서:
+`GET /analyze/jobs/{id}?after=N` 응답:
 ```
-event: meta      {post: {url, title, platform}, kind: comment|post, limit}
-event: progress  {stage: collect|classify, done, total}
-event: items     [{external_id, kind, body, posted_at, classification, author?}]  -- author는 법적 플래그 항목만
-event: done      {summary: 감정 분포·세부 감정·법적 플래그 집계, limit_reached, analyzed_at}
-event: error     {code, message}
+events:   [{event, data}]   N 번째부터. meta → items(배치마다) → done | error
+  meta    {post: {url, title}, platform, kind: comment|post, total, limit}
+  items   [{external_id, kind, body, posted_at, classification, author?}]  -- author는 법적 플래그 항목만
+  done    {summary: 감정 분포·세부 감정·법적 플래그 집계, limit_reached, analyzed_at,
+           models: {공급자:모델 → 건수}, seconds, stopped: null|budget|rate_limited|error, stop_detail}
+  error   {code, message, reason?}
+progress: {stage: collect|classify|waiting, done, total}   마지막 것만
+next, finished
 ```
 
-인증: JWT. 권한: `viewer / reviewer / admin`. `/legal/*`는 reviewer 이상, `/settings/*`와 사이트 확인은 admin. (v3: 2단계에서는 역할 구분 없이 로그인 사용자 모두 자기 데이터를 관리한다. 첫 가입자는 admin) 대시보드용 API는 작성자 원본 표기를 반환하지 않는다.
+- 작업 번호는 추측할 수 없는 무작위 값이고, 번호를 가진 브라우저만 결과를 받을 수 있다. 브라우저는 번호를 IndexedDB(`jobs`)에 두어 새로고침 뒤에도 이어서 묻는다.
+- 결과 저장과 번호 지우기를 한 트랜잭션으로 해서, 창을 여러 개 열어도 한 번만 저장한다. 저장한 뒤 `DELETE` 로 서버에서 지운다.
+- IP 하나에 한 번에 하나만 돌린다(새 분석·다시 분석·붙여넣기 공통, 돌고 있으면 409 `ALREADY_RUNNING`). 127.0.0.1 과 ::1 은 같은 PC 로 본다.
+- 전체로는 동시에 5개까지 돌리고, 받아 가지 않은 결과는 50개까지 둔다(넘으면 오래된 것부터 지움). 서버를 끄면 모두 사라진다.
+- 메모리를 쓰므로 API 프로세스는 하나여야 한다.
+
+인증: JWT. 권한: `viewer / reviewer / admin`. `/legal/*`는 reviewer 이상, `/settings/*`는 admin. 사이트 확인은 등록한 본인(6단계에서 변경). (v3: 2단계에서는 역할 구분 없이 로그인 사용자 모두 자기 데이터를 관리한다. 첫 가입자는 admin) 대시보드용 API는 작성자 원본 표기를 반환하지 않는다.
 
 ---
 
 ## 12. 웹 프론트
 
 **v3**: React 화면을 3단계로 앞당긴다. 같은 화면 코드가 모드에 따라 데이터 출처만 바꾼다 (db: 서버 API / local: IndexedDB).
-- 화면: 로그인(db만), 링크 입력과 분석, 사이트(링크)별 대시보드(감정 비율, 일별 추이, 세부 감정 분포, 강도), 댓글·글 목록, 고소 후보 목록
-- local 모드는 분석 진행률을 SSE로 받아 보여주고, 분석이 끝나면 스냅샷으로 저장한다
-- 구현 메모 (3단계): 차트 색은 긍정 파랑·부정 빨강·중립 회색(색각 검증 통과), 모든 차트에 "표로 보기", 어두운 화면 지원. local 모드는 다시 분석하면 이전 항목은 지우고 요약(추이용)과 고소 후보 항목만 남긴다
+- 화면: 로그인(db만), 링크 입력과 분석, 사이트(링크)별 대시보드(감정 비율, 일별 추이, 세부 감정 분포, 강도), 댓글·글 목록, 법적 검토 목록
+- local 모드는 어느 화면에서든 위쪽 표시줄에 분석 진행률을 보여주고, 분석이 끝나면 스냅샷으로 저장한다
+- 구현 메모 (3단계): 차트 색은 긍정 파랑·부정 빨강·중립 회색(색각 검증 통과), 모든 차트에 "표로 보기", 어두운 화면 지원. local 모드는 다시 분석하면 이전 항목은 지우고 요약(추이용)과 법적 검토 항목만 남긴다
 
 
 - **Metabase (먼저)**: 감정 비율, 시계열, 출처별 비교, 세부 감정 분포. 집계 뷰만 읽는 DB 계정 사용.
 - **React (직접 개발)**:
-  - 감시 대상 등록: 링크 입력, 상태(수집 중/분석 중/확인 필요/실패) 표시
-  - 사이트 프로필 확인: 미리보기 표, [맞음] / 후보 선택 / [실패 처리]
   - 법적 후보 검토: 원문과 맥락, 모델별 판정 비교, 증거 미리보기, 확정/기각, 메모, 수동 업로드
   - 검토 큐
   - 모델 품질 (일치율, 혼동 행렬, 호출량/비용, 무료 한도 잔량)
   - 설정 (모드, 모델 선택, 수집 대상 on/off, 출처별 덮어쓰기)
-- 화면 우선순위: 대시보드 → 감시 대상 등록 → 법적 후보 검토 → 사이트 프로필 확인 → 나머지.
+- 화면 우선순위: 대시보드 → 법적 후보 검토 → 나머지.
+
+### 12.1 관리자 페이지 (`/admin`, 두 모드 공통)
+
+- 로그인: `.env` 의 `ADMIN_PASSWORD`. 사용자 계정의 admin 역할과 관계없다. 비었거나 `JWT_SECRET` 이 예시 값이면 열리지 않는다. 운영(`APP_ENV=prod`)에서는 8자 이상이어야 한다
+- 접근: 메뉴에 링크를 두지 않는다. `/admin` API 전체를 `ADMIN_ALLOWED_IPS`(쉼표, 대역 가능, 기본 127.0.0.1,::1)로 막고, 아니면 로그인 전이라도 403 `ADMIN_IP_BLOCKED`. 비우면 아무도 열 수 없다. `X-Forwarded-For` 는 믿는 프록시에서 온 것만, 맨 뒤의 실제 IP 로 본다
+- 로그인 쿠키: httpOnly, SameSite=Strict, 경로 `/api/v1/admin`, 2시간. 암호를 바꾸면 이전 쿠키는 무효. 같은 주소에서 10분 안에 5번 틀리면 막는다
+- 저장: db 모드는 `app_settings` 의 한 줄(`key='ai'`), local 모드는 PostgreSQL 을 쓰지 않으므로 Redis(`admin:ai`, 로그인 실패 횟수도 Redis, 감사 로그 없음)에 로컬 모델, 순서, 하루 비용 한도, 하나만 쓸 AI, 암호화한 키
+- 우선순위: 관리자 페이지 값 → `.env` → `config/classifier.yaml`. 작업마다 새로 읽어 다음 작업부터 적용된다
+- 키: `JWT_SECRET` 에서 만든 열쇠로 암호화(Fernet). 응답에는 끝 4자리만, 감사 로그에는 공급자 이름만 남긴다
+- 순서에는 로컬 AI 를 모델 이름이 아니라 `ollama` 로 저장해서, 모델을 바꿔도 순서가 유지된다
+- 유료 AI(`claude-haiku-5-5`, `gpt-6-luna`)는 키를 넣으면 순서 맨 뒤에 붙고, 하루 비용 한도 안에서만 쓴다
+- 하나만 쓰기(성능 시험용): 고른 AI 하나로만 판정하고 예비 모델·합의·법적 재검증을 끈다. 1분 한도나 혼잡이면 묶음마다 최대 약 7분 기다리고, 하루 한도를 다 쓰거나 인증 오류면 멈춘다. 순서는 남겨 두어 되돌릴 수 있다
+- AI 비교(local 모드): 저장해 둔 같은 글을 다시 판정해(`/analyze/jobs/paste`) 분석마다 실제 판정한 AI 별 건수(`models`)와 걸린 시간(`seconds`, 기다린 시간 포함)을 쌓는다. 한 건도 판정하지 못하면 저장하지 않는다
 
 ---
 
@@ -805,6 +837,7 @@ event: error     {code, message}
 - 법적 후보/증거는 권한 분리, 열람/변경은 `audit_log`에 기록.
 - DB 역할 분리: 대시보드 계정은 집계 뷰만 읽기.
 - 시크릿(환경변수 또는 시크릿 매니저): 각 API 키, **`AUTHOR_HMAC_SECRET`**, DB/MinIO 자격 증명. HMAC 키가 바뀌면 기존 `author_key`와 연결이 끊기므로 교체 절차를 따로 둔다.
+- 관리자 페이지에서 넣은 API 키는 암호화해 저장한다. 열쇠는 `JWT_SECRET` 에서 만들므로 바꾸면 키를 다시 넣어야 한다.
 - 로그에 댓글 본문, 작성자를 기록하지 않는다.
 - 증거 파일은 서명된 단기 URL로만 제공. 백업은 암호화.
 - 계정 간 활동 이력 조합 금지. 확정된 사건 단위로만 필요한 범위를 묶는다.
@@ -817,7 +850,6 @@ event: error     {code, message}
 - 구조화 로그, 수집량과 0건 경보, 큐 적체 모니터링, 모델별 호출량/비용 집계.
 - 무료 API 일일 한도 80% 도달 시 경보, 소진 시 폴백 체인으로 자동 전환.
 - 에펨코리아 등 차단 감지 시 해당 도메인 수집 일시 중지 + 경보.
-- 사이트 프로필 `broken` 전환 시 경보.
 - 설정은 YAML(기본값) + DB(운영 중 변경)로 관리, 변경 이력 보존.
 
 ---
@@ -826,7 +858,6 @@ event: error     {code, message}
 
 - **골드셋**: 직접 라벨링한 200개로 시작. 모델별 정확도, 혼동 행렬, 법적 플래그 재현율 측정. 모델/프롬프트 변경 시 회귀 테스트.
 - 어댑터: 저장된 HTML/JSON 픽스처로 단위 테스트 (respx로 httpx 모킹).
-- 범용 추출기: 구조가 다른 여러 사이트의 HTML/JSON 픽스처로 ①②③ 단계별 테스트.
 - 배치 분류: 결과 누락, 순번 뒤섞임, 개수 불일치 케이스 테스트.
 - 합의 엔진: 불일치 케이스 표 기반 테스트.
 - 마스킹: 닉네임, IP, URL, ID가 payload에 남지 않는지 테스트.
@@ -840,12 +871,11 @@ event: error     {code, message}
 netwatcher-sentinel/
  ├ docs/
  ├ app/            (api, db, models, schemas, auth)
- ├ collectors/     (base.py, registry.py, youtube.py, naver.py, daum.py, dc.py, ruliweb.py, fmkorea.py, generic.py)
- ├ site_learner/   (network.py, dom.py, llm.py, masking.py)
+ ├ collectors/     (base.py, registry.py, http.py, youtube.py, dcinside.py, ruliweb.py)
  ├ classifiers/    (base.py, openai_compat.py, anthropic.py, ollama.py, batch.py)
  ├ consensus/
  ├ evidence/
- ├ workers/        (collect, classify, evidence, site_learn, scheduler)
+ ├ workers/        (classify, evidence, scheduler)
  ├ prompts/v2/
  ├ config/
  ├ migrations/     (Alembic)
@@ -856,11 +886,11 @@ netwatcher-sentinel/
 | 단계 | 내용 |
 |---|---|
 | 1 | ✅ DB 마이그레이션, 링크 등록 API, YouTube 어댑터, Groq 배치 분류, 결과 저장, Metabase |
-| 2 | ✅ 저장 모드 설정, JWT 로그인, 사용자별 분리, 1,000건 상한, local 모드 SSE 분석 API |
-| 3 | ✅ React 프론트: 대시보드, 차트, IndexedDB 저장, 고소 후보 목록 |
+| 2 | ✅ 저장 모드 설정, JWT 로그인, 사용자별 분리, 1,000건 상한, local 모드 분석 API |
+| 3 | ✅ React 프론트: 대시보드, 차트, IndexedDB 저장, 법적 검토 목록 |
 | 4 | ✅ 루리웹(게시판 글·글 댓글), DC(갤러리 글) 어댑터, robots.txt·요청 간격·차단 감지 공통 계층. 네이버·다음·에펨은 robots.txt 로 보류 |
 | 5 | ✅ 고소 증거 파이프라인(db 모드: 후보 생성, Playwright 캡처, SHA-256, RFC 3161, MinIO 잠금, 서명 링크, 감사 로그, 검토 화면), Claude·Ollama 어댑터, 폴백 체인, 유료 비용 상한, 법적 재검증 |
-| 6 | parallel 모드, 합의 엔진, 범용 사이트 자동 분석, 골드셋 평가, 모델 품질 화면 |
+| 6 | ✅ 직접 붙여넣기, parallel 모드, 합의 엔진, 골드셋 평가, 모델 품질 화면 |
 
 **첫 구현 단위**: 1단계 — Docker Compose(postgres, redis, metabase), DB 스키마, `POST /targets`로 YouTube 링크 등록, 댓글 수집, Groq 배치 분류, `classification_final` 저장.
 
@@ -872,14 +902,15 @@ netwatcher-sentinel/
 - 네이버/다음/커뮤니티의 구조 변경, 차단 정책, 약관 리스크
 - 무료 API의 한도와 데이터 정책이 예고 없이 바뀔 수 있음 → 폴백 체인과 유료 어댑터로 대응
 - Z.ai는 중국 서버 → 익명 본문만 전송하는 원칙으로 대응
-- 범용 추출기의 오탐(메뉴, 광고를 댓글로 수집) → 첫 확인 단계 유지
+- 작은 로컬 모델(8B)은 같은 모욕 표현도 배치에 따라 놓칠 수 있다 → 정답 세트로 법적 문제를 찾은 비율을 먼저 잰다
 - 클라우드 모델의 안전 필터 차단율, 한국어 성능은 실측 필요
 - 법적 요건(공연성, 특정성, 모욕/명예훼손 구분) 해석은 변호사 검토 필요
 
 ### 미결정
 
 - 네이버·다음 뉴스, 에펨코리아: robots.txt 가 일반 수집기를 전부 막는다. 지원하려면 사이트 정책(약관·제휴 API) 확인과 사용자 결정이 먼저 필요하다
-- DC 글 댓글: 내부 API 로만 제공된다. 지원 여부는 사용자 결정 필요
+- DC: 이용약관 제16조와 금지 행위 13번이 사전 서면 동의 없는 크롤링을 금지한다(2026-12-20 확인). 사용자가 이를 알고 링크 1회 분석에 쓰기로 했다. 사용자가 누를 때만 읽고, robots.txt 가 막은 갤러리는 열지 않으며, 위장하지 않고, 차단되면 멈춘다
+- 루리웹: 이용약관(2026-07-09 시행)에 크롤링 금지 조항은 없고 robots.txt 도 게시판·글을 허용한다(2026-12-20 확인). 다만 제13조가 서비스에서 얻은 정보를 승낙 없이 복제하거나 제3자에게 주는 것을 회원에게 금지하므로 결과를 공개·배포하지 않는다
 - 보관 기간 (트랙 A 원문 / 트랙 B 증거). 5단계 임시값: 증거 5년(`EVIDENCE_RETENTION_DAYS=1825`), governance 모드
 - TSA 사업자 선택, 웹 공증 사용 여부. 5단계 임시값: DigiCert 공개 TSA (`TSA_URL`)
 - 각 무료 API(Groq, OpenRouter, Z.ai)의 약관과 데이터 보존·학습 정책 확인
