@@ -1,0 +1,13 @@
+# Ollama 서버만 쓰는 설정. .env 에 CLASSIFIER_CONFIG=config/classifier.ollama.yaml 을 넣으면 적용된다
+# 서버 주소와 키는 .env 의 OLLAMA_BASE_URL, OLLAMA_API_KEY
+prompt_version: v3
+
+classifier:
+  mode: single
+  batch_size: 10   # 작은 모델은 한 번에 많이 보내면 빠뜨리거나 느려진다
+  single:
+    model: "ollama:qwen3:8b"
+  timeout_seconds: 300
+
+providers:
+  ollama: {base_url: "http://localhost:11434"}

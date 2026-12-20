@@ -15,6 +15,7 @@ from classifiers.base import (
     Context,
     RateLimitedError,
     Result,
+    TooLargeError,
     Usage,
 )
 from classifiers.prompt import output_json_schema, system_prompt, user_prompt
@@ -59,6 +60,7 @@ class OpenAICompatClassifier:
         max_output_tokens: int = 6000,
         timeout: float = 60,
         client: AsyncOpenAI | None = None,
+        extra_body: dict | None = None,
     ) -> None:
         if not api_key and client is None:
             raise ClassifierError(f"{provider} API 키가 설정되지 않았습니다.")
@@ -67,10 +69,39 @@ class OpenAICompatClassifier:
         self.prompt_version = prompt_version
         self.response_format = response_format
         self.max_output_tokens = max_output_tokens
+        self.extra_body = extra_body
         # 재시도는 상위(배치 처리기/작업 큐)에서 관리하므로 SDK 자체 재시도는 끈다
         self.client = client or AsyncOpenAI(
             base_url=base_url, api_key=api_key, timeout=timeout, max_retries=0
         )
+
+    async def complete(self, system: str, user: str) -> tuple[str, Usage]:
+        """분류가 아닌 JSON 질문 1건 (사이트 구조 분석용)."""
+        assert_safe_payload(user)
+        try:
+            resp = await self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                **self._limits(2000),
+                response_format={"type": "json_object"},
+                extra_body=self.extra_body,
+            )
+        except openai.OpenAIError as e:
+            raise ClassifierError(f"{self.provider} 호출 실패 ({type(e).__name__})") from e
+        usage = Usage(
+            input_tokens=getattr(resp.usage, "prompt_tokens", None),
+            output_tokens=getattr(resp.usage, "completion_tokens", None),
+        )
+        return resp.choices[0].message.content or "", usage
+
+    def _limits(self, max_tokens: int) -> dict:
+        """OpenAI 의 추론 모델은 max_tokens 와 temperature 를 받지 않는다. 나머지는 기존 방식."""
+        if self.provider == "openai":
+            return {"max_completion_tokens": max_tokens}
+        return {"temperature": 0, "max_tokens": max_tokens}
 
     def _response_format(self) -> dict:
         if self.response_format == "json_schema":
@@ -94,9 +125,9 @@ class OpenAICompatClassifier:
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ],
-                temperature=0,
-                max_tokens=self.max_output_tokens,
+                **self._limits(self.max_output_tokens),
                 response_format=self._response_format(),
+                extra_body=self.extra_body,
             )
         except openai.RateLimitError as e:
             raise RateLimitedError(f"{self.provider} 한도 초과") from e
@@ -109,6 +140,10 @@ class OpenAICompatClassifier:
             raise ClassifierError(f"{self.provider} 잘못된 요청: {e}") from e
         except (openai.APIConnectionError, openai.APITimeoutError, openai.InternalServerError) as e:
             raise RateLimitedError(f"{self.provider} 일시 장애") from e
+        except openai.APIStatusError as e:
+            if e.status_code == 413:
+                raise TooLargeError(f"{self.provider} 요청이 한도보다 큼") from e
+            raise ClassifierError(f"{self.provider} 호출 실패 ({e.status_code})") from e
 
         latency = int((time.perf_counter() - started) * 1000)
         choice = resp.choices[0]

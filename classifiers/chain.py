@@ -1,7 +1,8 @@
 """폴백 체인과 예산 관문 (설계서 7.4, 7.5).
 
 - 체인의 첫 모델부터 시도하고, 한도 초과·일시 장애·설정 오류면 다음 모델로 넘어간다
-- 한 번 실패한 모델은 이 체인 인스턴스(작업 1회) 안에서는 다시 부르지 않는다
+- 한 번 실패한 모델은 이 체인 인스턴스(작업 1회) 안에서는 다시 부르지 않는다.
+  한도 초과·일시 장애는 호출자가 기다린 뒤 retry_rate_limited() 로 되살릴 수 있다
 - 예산 관문: 무료 공급자는 하루 호출 횟수, 유료 공급자는 하루 비용(달러)으로 막는다
 """
 
@@ -14,6 +15,7 @@ from classifiers.base import (
     ClassifierError,
     Context,
     RateLimitedError,
+    TooLargeError,
     Usage,
 )
 from classifiers.batch import BudgetExhaustedError
@@ -72,37 +74,48 @@ class FallbackClassifier:
         self.gate = gate
         self.provider = members[0].provider
         self.model = members[0].model
-        self._dead: set[int] = set()  # 이 작업에서 다시 부르지 않을 모델
+        # 이 작업에서 다시 부르지 않을 모델과 이유: budget | rate_limited | error
+        self._dead: dict[int, str] = {}
         self.last_error: str | None = None
 
     @property
     def label(self) -> str:
         return " → ".join(f"{m.provider}:{m.model}" for m in self.members)
 
+    def retry_rate_limited(self) -> bool:
+        """한도 초과·일시 장애로 뺀 모델을 다시 쓴다. 되살린 모델이 없으면 False."""
+        revived = [i for i, why in self._dead.items() if why == "rate_limited"]
+        for i in revived:
+            del self._dead[i]
+        return bool(revived)
+
     async def classify_batch(self, items: list[str], context: Context) -> CallResult:
-        budget_only = True
+        too_large: TooLargeError | None = None
         for i, c in enumerate(self.members):
             if i in self._dead:
                 continue
             if self.gate is not None and not await self.gate.allow(c):
-                self._dead.add(i)
+                self._dead[i] = "budget"
                 continue
             try:
                 res = await c.classify_batch(items, context)
             except RateLimitedError as e:
-                budget_only = False
                 self.last_error = str(e)
-                self._dead.add(i)
+                self._dead[i] = "rate_limited"
+                continue
+            except TooLargeError as e:
+                too_large = e  # 이 묶음만 다음 모델로 넘긴다. 다음 묶음은 다시 이 모델부터
                 continue
             except ClassifierError as e:
-                budget_only = False
                 self.last_error = str(e)
-                self._dead.add(i)
+                self._dead[i] = "error"
                 continue
             res.usage.provider, res.usage.model = c.provider, c.model
             if self.gate is not None:
                 await self.gate.charge(c, res.usage)
             return res
-        if budget_only:
+        if too_large:
+            raise too_large
+        if all(why == "budget" for why in self._dead.values()):
             raise BudgetExhaustedError("모든 분류 모델의 오늘 한도를 다 썼습니다.")
         raise RateLimitedError(self.last_error or "모든 분류 모델이 실패했습니다.")

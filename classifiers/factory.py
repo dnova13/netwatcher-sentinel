@@ -6,7 +6,7 @@ from app.core.config import settings
 from classifiers.base import Classifier, ClassifierError
 from classifiers.chain import BudgetGate, CounterStore, FallbackClassifier
 from classifiers.claude import ClaudeClassifier
-from classifiers.config import ClassifierConfig, get_config, split_model_ref
+from classifiers.config import ClassifierConfig, get_config, is_local, split_model_ref
 from classifiers.ollama import OllamaClassifier
 from classifiers.openai_compat import OpenAICompatClassifier
 
@@ -18,6 +18,13 @@ def _api_key(env_name: str) -> str:
     return getattr(settings, env_name, "") or os.environ.get(env_name, "")
 
 
+def provider_key(cfg: ClassifierConfig, provider: str) -> str:
+    """관리자 페이지에서 넣은 키가 있으면 그것을, 없으면 .env 의 키를 쓴다."""
+    pc = cfg.providers.get(provider)
+    env = _api_key(pc.api_key_env) if pc and pc.api_key_env else ""
+    return cfg.api_keys.get(provider) or env
+
+
 def build(ref: str, config: ClassifierConfig | None = None) -> Classifier:
     cfg = config or get_config()
     provider, model = split_model_ref(ref)
@@ -27,7 +34,7 @@ def build(ref: str, config: ClassifierConfig | None = None) -> Classifier:
     if provider == "anthropic":
         return ClaudeClassifier(
             model=model,
-            api_key=_api_key(pc.api_key_env or "ANTHROPIC_API_KEY"),
+            api_key=provider_key(cfg, provider),
             prompt_version=cfg.prompt_version,
             effort=pc.effort or "low",
             max_output_tokens=cfg.classifier.max_output_tokens,
@@ -36,8 +43,9 @@ def build(ref: str, config: ClassifierConfig | None = None) -> Classifier:
     if provider == "ollama":
         return OllamaClassifier(
             model=model,
-            base_url=pc.base_url or "http://localhost:11434",
+            base_url=settings.OLLAMA_BASE_URL or pc.base_url or "http://localhost:11434",
             prompt_version=cfg.prompt_version,
+            api_key=settings.OLLAMA_API_KEY,
         )
     if provider not in OPENAI_COMPAT:
         raise ClassifierError(f"지원하지 않는 공급자입니다: {provider}")
@@ -47,11 +55,12 @@ def build(ref: str, config: ClassifierConfig | None = None) -> Classifier:
         provider=provider,
         model=model,
         base_url=pc.base_url,
-        api_key=_api_key(pc.api_key_env),
+        api_key=provider_key(cfg, provider),
         prompt_version=cfg.prompt_version,
         response_format=cfg.classifier.response_format,
         max_output_tokens=cfg.classifier.max_output_tokens,
-        timeout=cfg.classifier.timeout_seconds,
+        timeout=pc.timeout_seconds or cfg.classifier.timeout_seconds,
+        extra_body=pc.extra_body,
     )
 
 
@@ -67,7 +76,13 @@ def build_chain(
     cfg = config or get_config()
     members: list[Classifier] = []
     errors: list[str] = []
-    for ref in [cfg.classifier.single.model, *cfg.classifier.fallback_chain]:
+    fallbacks = [
+        ref
+        for ref in cfg.classifier.fallback_chain
+        # Ollama 는 키가 없어 늘 만들어진다. 서버 주소를 정한 경우에만 예비로 쓴다
+        if not is_local(ref) or settings.OLLAMA_BASE_URL
+    ]
+    for ref in [cfg.classifier.single.model, *fallbacks]:
         try:
             members.append(build(ref, cfg))
         except ClassifierError as e:
@@ -75,6 +90,18 @@ def build_chain(
     if not members:
         raise ClassifierError("; ".join(dict.fromkeys(errors)) or "분류 모델 설정이 비어 있습니다.")
     return FallbackClassifier(members, BudgetGate(cfg, store) if store is not None else None)
+
+
+def build_parallel(config: ClassifierConfig | None = None) -> list[Classifier]:
+    """합의에 쓸 모델 중 키가 있는 것. 2개 미만이면 합의를 낼 수 없으므로 빈 목록."""
+    cfg = config or get_config()
+    out: list[Classifier] = []
+    for ref in dict.fromkeys(cfg.classifier.parallel.models):
+        try:
+            out.append(build(ref, cfg))
+        except ClassifierError:
+            continue
+    return out if len(out) >= 2 else []
 
 
 def build_reverify(config: ClassifierConfig | None = None) -> Classifier | None:

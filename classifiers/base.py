@@ -85,6 +85,10 @@ class ClassifierError(Exception):
     """재시도해도 같은 결과가 예상되는 오류 (인증 실패, 잘못된 요청 등)."""
 
 
+class TooLargeError(ClassifierError):
+    """요청 하나가 이 모델의 한도보다 크다 (413). 더 작게 보내거나 다른 모델을 쓰면 된다."""
+
+
 class RateLimitedError(ClassifierError):
     """429 등 한도 초과. 잠시 후 재시도하거나 폴백한다."""
 

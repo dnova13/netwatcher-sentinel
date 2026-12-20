@@ -1,7 +1,8 @@
-# 분류 설정 (설계서 7.4). single 모드 + 폴백 체인 + 법적 재검증 (parallel 합의는 6단계)
+# 분류 설정 (설계서 7.4). single 모드 + 폴백 체인 + 애매한 건만 parallel 합의 + 법적 재검증
 prompt_version: v3
 
 classifier:
+  # single: 애매한 건만 합의에 부친다 | parallel: 모든 건을 합의에 부친다 (무료 한도를 빨리 쓴다)
   mode: single
   batch_size: 25
   single:
@@ -10,26 +11,53 @@ classifier:
   response_format: json_object
   max_output_tokens: 6000
   timeout_seconds: 60
+  # 합의에 쓸 모델. 기본 모델의 판정은 이미 있으므로 다시 부르지 않고 한 표로 센다
+  # (키가 없는 모델은 뺀다. 무료 모델 이름은 자주 바뀌므로 호출이 실패하면 OpenRouter 목록을 확인)
+  parallel:
+    models:
+      - "groq:openai/gpt-oss-120b"
+      - "openrouter:nvidia/nemotron-3.5-super-vl:free"
+      - "openrouter:prime-intellect/intellect-4:free"
+  promote:
+    confidence_below: 0.6
+    on_legal_flag: true
+  # 사이트별로 다르게 하려면: {fmkorea: parallel}
+  overrides: {}
   # single 모델이 한도·장애로 실패하면 순서대로 넘어간다. 키가 없는 모델은 건너뛴다
   # (Z.ai 는 서버가 중국이므로 마스킹된 익명 본문만 간다)
-  fallback_chain: ["zai:glm-4.7-flash"]
+  # ollama 는 .env 에 OLLAMA_BASE_URL 이 있을 때만 쓴다 (느리지만 하루 한도가 없다)
+  fallback_chain: ["zai:glm-4.7-flash", "zai:glm-4.5-flash", "ollama:qwen3:4b-instruct"]
   # 법적 플래그가 붙은 건만 다시 판정한다 (유료). ANTHROPIC_API_KEY 가 없으면 하지 않는다
   legal_reverify: "anthropic:claude-opus-5-5"
 
+# 관리자 페이지(/admin)에서 순서에 더할 수 있는 모델. 위 순서에 있는 것은 적지 않아도 된다
+# OpenAI·Claude 는 키를 넣으면 순서 맨 뒤에 자동으로 붙고, 아래 daily_paid_usd 안에서만 쓴다
+optional_models:
+  - "openrouter:nvidia/nemotron-3.5-super-vl:free"
+  - "anthropic:claude-haiku-5-5"
+  - "openai:gpt-6-luna"
+
 providers:
   groq:       {base_url: "https://api.groq.com/openai/v1", api_key_env: GROQ_API_KEY}
-  openrouter: {base_url: "https://openrouter.ai/api/v1",   api_key_env: OPENROUTER_API_KEY}
-  zai:        {base_url: "https://api.z.ai/api/paas/v4",   api_key_env: ZAI_API_KEY}
-  openai:     {base_url: "https://api.openai.com/v1",      api_key_env: OPENAI_API_KEY}
+  # 무료 모델은 10건에 20초쯤 걸려 25건이면 기본 60초를 넘을 수 있다
+  openrouter: {base_url: "https://openrouter.ai/api/v1",   api_key_env: OPENROUTER_API_KEY, timeout_seconds: 150}
+  # 생각 과정을 켜면 10건에 1분이 넘어 끈다. 꺼도 10건에 40초쯤 걸려 시간 제한을 길게 준다
+  zai:
+    base_url: "https://api.z.ai/api/paas/v4"
+    api_key_env: ZAI_API_KEY
+    timeout_seconds: 150
+    extra_body: {thinking: {type: disabled}}
+  # 생각 과정을 끈다 (분류에는 필요 없고 비용이 는다)
+  openai:     {base_url: "https://api.openai.com/v1",      api_key_env: OPENAI_API_KEY, extra_body: {reasoning_effort: none}}
   # Claude: 공식 anthropic SDK. effort 는 생각의 깊이 (low·medium·high·xhigh·max)
   anthropic:  {api_key_env: ANTHROPIC_API_KEY, effort: medium}
-  # 로컬 모델 (기본 경로에서는 쓰지 않음). 쓰려면 single 이나 fallback_chain 에 "ollama:모델" 추가
+  # 로컬 모델. 이름은 .env 의 LOCAL_AI_MODEL 이나 관리자 페이지에서 바꾼다
   ollama:     {base_url: "http://localhost:11434"}
 
 budget:
   # 공급자별 일일 호출 상한 (무료 한도보다 약간 낮게)
   daily_calls:
-    groq: 900
+    groq: 90   # 무료 계정 실측: 하루 100번, 1분 8천 토큰 (2026-12-19)
     openrouter: 45
     zai: 5000
   # 유료 공급자(anthropic·openai) 하루 비용 상한(달러). 0 이면 유료 호출 안 함
@@ -37,3 +65,9 @@ budget:
   # 100만 토큰당 [입력, 출력] 달러. 유료 모델은 여기 없으면 부르지 않는다 (비용을 셀 수 없으므로)
   pricing:
     "anthropic:claude-opus-5-5": [4.0, 20.0]
+    "anthropic:claude-haiku-5-5": [0.10, 0.50]   # 입력 10만 토큰까지의 값 (2026-12-19 공식 문서)
+    "openai:gpt-6-luna": [0.10, 0.50]            # 2026-12-19 공식 문서
+
+# 처음 보는 사이트의 댓글 위치를 반복 구조로 못 찾았을 때만 묻는다 (글자를 지운 태그 뼈대만 전송)
+site_learning:
+  model: "groq:openai/gpt-oss-120b"

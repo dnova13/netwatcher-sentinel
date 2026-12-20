@@ -197,3 +197,26 @@ async def test_paid_models_need_price_and_stop_at_daily_dollar_limit() -> None:
     assert res.usage.cost_usd == 6.0 and store.v[PAID_USD] == 6.0
     with pytest.raises(BudgetExhaustedError):
         await FallbackClassifier([paid], gate).classify_batch(["x"], Context("youtube", ""))
+
+
+def test_default_chain_order_and_zai_options(monkeypatch) -> None:
+    from app.core.config import settings
+    from classifiers.config import load_config
+    from classifiers.factory import build_chain
+
+    cfg = load_config()
+    for k in ("GROQ_API_KEY", "ZAI_API_KEY"):
+        monkeypatch.setattr(settings, k, "k")
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "http://ollama.test")
+    chain = build_chain(cfg)
+    assert [f"{m.provider}:{m.model}" for m in chain.members] == [
+        "groq:openai/gpt-oss-120b",
+        "zai:glm-4.7-flash",
+        "zai:glm-4.5-flash",
+        "ollama:qwen3:4b-instruct",
+    ]
+    assert chain.members[0].extra_body is None
+    assert chain.members[1].extra_body == {"thinking": {"type": "disabled"}}
+    # 서버 주소를 정하지 않았으면 이 PC 의 Ollama 를 예비로 부르지 않는다
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "")
+    assert "ollama" not in {m.provider for m in build_chain(cfg).members}

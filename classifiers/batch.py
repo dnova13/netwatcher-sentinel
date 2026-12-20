@@ -6,11 +6,20 @@
 """
 
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from app.core.masking import mask_text
-from classifiers.base import Classifier, Context, Item, RateLimitedError, Result, Usage
+from classifiers.base import (
+    Classifier,
+    Context,
+    Item,
+    RateLimitedError,
+    Result,
+    TooLargeError,
+    Usage,
+)
 
 
 @dataclass(slots=True)
@@ -71,10 +80,19 @@ async def _classify(
             raise BudgetExhaustedError(f"{classifier.provider} 일일 호출 한도 소진")
         return await classifier.classify_batch([mask_text(i.text) for i in chunk], masked_ctx)
 
-    for start in range(0, len(items), batch_size):
-        chunk = items[start : start + batch_size]
+    queue = deque(items[i : i + batch_size] for i in range(0, len(items), batch_size))
+    while queue:
+        chunk = queue.popleft()
         batch_id = uuid.uuid4()
-        res = await call(chunk)
+        try:
+            res = await call(chunk)
+        except TooLargeError as e:
+            if len(chunk) == 1:
+                outcomes.append(Outcome(chunk[0].key, "error", None, batch_id, Usage(), str(e)))
+            else:  # 반으로 나눠 다시 보낸다
+                half = len(chunk) // 2
+                queue.extendleft([chunk[half:], chunk[:half]])
+            continue
         if res.blocked:
             # 배치 전체가 막히면 어떤 댓글 때문인지 알 수 없으므로 1건씩 다시 확인한다
             missing = list(range(len(chunk)))

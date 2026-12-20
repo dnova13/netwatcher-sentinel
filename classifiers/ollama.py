@@ -12,6 +12,8 @@ from classifiers.base import CallResult, ClassifierError, Context, RateLimitedEr
 from classifiers.openai_compat import parse_results
 from classifiers.prompt import strict_output_schema, system_prompt, user_prompt
 
+NUM_CTX = 12_288
+
 
 class OllamaClassifier:
     def __init__(
@@ -20,12 +22,18 @@ class OllamaClassifier:
         base_url: str = "http://localhost:11434",
         prompt_version: str = "v3",
         timeout: float = 300,
+        api_key: str = "",
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.provider = "ollama"
         self.model = model
         self.prompt_version = prompt_version
-        self.client = client or httpx.AsyncClient(base_url=base_url, timeout=timeout)
+        self.client = client or httpx.AsyncClient(
+            base_url=base_url,
+            timeout=timeout,
+            # 인증을 건 원격 서버용. 로컬 Ollama 는 키가 없다
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else None,
+        )
 
     async def classify_batch(self, items: list[str], context: Context) -> CallResult:
         user = user_prompt(self.prompt_version, items, context)
@@ -38,7 +46,9 @@ class OllamaClassifier:
                     "model": self.model,
                     "stream": False,
                     "format": strict_output_schema(),
-                    "options": {"temperature": 0},
+                    "think": False,  # 생각 과정을 쓰면 몇 배 느려지고 시간 제한에 걸린다
+                    # 기본 입력 길이(4096)로는 25건 배치가 조용히 잘린다
+                    "options": {"temperature": 0, "num_ctx": NUM_CTX},
                     "messages": [
                         {"role": "system", "content": system_prompt(self.prompt_version)},
                         {"role": "user", "content": user},
@@ -47,6 +57,8 @@ class OllamaClassifier:
             )
         except httpx.HTTPError as e:
             raise RateLimitedError(f"ollama 연결 실패: {e}") from e
+        if res.status_code in (401, 403):
+            raise ClassifierError("ollama 인증 실패 (OLLAMA_API_KEY 확인)")
         if res.status_code == 404:
             raise ClassifierError(f"ollama 에 모델이 없습니다: {self.model} (ollama pull 필요)")
         if res.status_code >= 500:

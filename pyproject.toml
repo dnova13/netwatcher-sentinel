@@ -27,6 +27,7 @@ dependencies = [
     "asn1crypto>=1.5.1",
     "playwright>=1.66.1",
     "python-multipart>=0.0.37",
+    "cryptography>=43",
 ]
 
 [dependency-groups]
@@ -60,4 +61,4 @@ select = ["E", "F", "I", "UP", "B"]
 extend-immutable-calls = ["fastapi.Query", "fastapi.Depends"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "collectors", "classifiers", "workers"]
+known-first-party = ["app", "autocollect", "collectors", "classifiers", "workers"]

@@ -4,7 +4,15 @@ import httpx2
 import pytest
 from openai import AsyncOpenAI
 
-from classifiers.base import CallResult, Context, Item, RateLimitedError, Result, Usage
+from classifiers.base import (
+    CallResult,
+    Context,
+    Item,
+    RateLimitedError,
+    Result,
+    TooLargeError,
+    Usage,
+)
 from classifiers.batch import classify_items
 from classifiers.config import load_config, split_model_ref
 from classifiers.factory import build
@@ -211,3 +219,46 @@ async def test_rate_limit_stop_keeps_finished_batches() -> None:
     run = await classify_items(clf, _items(40), Context("youtube", ""), batch_size=25)
     assert run.stopped == "rate_limited"
     assert len(run.outcomes) == 25
+
+
+async def test_too_large_request_moves_only_that_batch_to_next_model() -> None:
+    """Groq 가 413 으로 거절하면 그 묶음만 다음 모델이 맡고, 다음 묶음은 다시 Groq 부터 부른다."""
+    from classifiers.chain import FallbackClassifier
+
+    sizes = []
+
+    def handler(req):
+        n = req.content.decode().count("긴 댓글")
+        sizes.append(n)
+        if n > 1:
+            return httpx2.Response(413, json={"error": {"message": "Request too large"}})
+        return httpx2.Response(500, json={})
+
+    class Next:
+        provider, model = "zai", "next"
+
+        async def classify_batch(self, items, context):
+            row = dict(polarity="중립", emotions=[], intensity=1, confidence=0.9)
+            return CallResult(results={i: Result(idx=i, **row) for i in range(len(items))})
+
+    chain = FallbackClassifier([_groq(handler), Next()])
+    items = [Item(key=(i, 1), text="긴 댓글") for i in range(4)]
+    run = await classify_items(chain, items, Context("test", ""), 2)
+    assert run.stopped is None and [o.status for o in run.outcomes] == ["ok"] * 4
+    assert sizes == [2, 2]  # 두 묶음 모두 Groq 를 먼저 불렀다
+
+
+async def test_too_large_batch_is_split_when_no_other_model() -> None:
+    class Small:
+        provider, model = "groq", "small"
+
+        async def classify_batch(self, items, context):
+            if len(items) > 1 or "너무" in items[0]:
+                raise TooLargeError("413")
+            row = dict(polarity="중립", emotions=[], intensity=1, confidence=0.9)
+            return CallResult(results={0: Result(idx=0, **row)})
+
+    items = [Item(key=(i, 1), text=s) for i, s in enumerate(["가", "나", "너무 긴 글"])]
+    run = await classify_items(Small(), items, Context("test", ""), 25)
+    assert run.stopped is None
+    assert [(o.key[0], o.status) for o in run.outcomes] == [(0, "ok"), (1, "ok"), (2, "error")]
