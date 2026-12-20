@@ -32,3 +32,37 @@ export function fmtBytes(n: number | null): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
   return `${(n / 1024 / 1024).toFixed(1)} MB`
 }
+
+export const LEGAL_FLAGS = ['모욕', '명예훼손_의심', '협박', '성적_비하', '개인정보_노출']
+
+export function flagLabel(flag: string): string {
+  return flag.replace('_', ' ')
+}
+
+export const REASON_LABEL: Record<string, string> = {
+  hard_disagree: '모델끼리 판정이 갈림',
+  tie: '대표 감정이 갈림',
+  low_conf: '확신이 낮음',
+  low_votes: '비교할 판정이 부족함',
+  legal: '법적 문제 표시',
+}
+
+export const MODE_LABEL: Record<string, string> = {
+  single: '기본 판정',
+  parallel: '비교 판정',
+  reverify: '법적 재검증',
+}
+
+export const AGREEMENT_LABEL: Record<string, string> = {
+  full: '일치',
+  soft: '일부만 다름',
+  hard: '판정이 갈림',
+}
+
+export const EVAL_LABEL: Record<string, string> = {
+  queued: '대기 중',
+  running: '채점 중',
+  done: '완료',
+  partial: '중간에 멈춤',
+  failed: '실패',
+}

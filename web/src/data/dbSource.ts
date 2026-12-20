@@ -93,6 +93,7 @@ function toSite(t: TargetDTO, post: PostDTO | undefined): Site {
     lastAnalyzedAt: t.last_polled_at,
     lastError: t.last_error,
     active: t.active,
+    manual: t.adapter === 'manual',
   }
 }
 

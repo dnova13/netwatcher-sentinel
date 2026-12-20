@@ -1,8 +1,13 @@
 // local 모드: 브라우저 IndexedDB 에서 읽는다
 import type { ItemRow, SentinelDB, SiteRow, SnapshotRow } from '../local/db'
 import type { Dashboard, Flagged, Item, Polarity, Site } from '../types'
+import { linkOf } from '../local/paste'
 import { dailyCounts, emptySummary, itemLink, negativeRatio } from './aggregate'
 import type { DataSource } from './source'
+
+function titleOf(s: SiteRow): string | null {
+  return s.title ?? (linkOf(s.url) ? null : s.kind === 'board' ? '붙여넣은 게시글' : '붙여넣은 댓글')
+}
 
 function toSite(s: SiteRow, latest: SnapshotRow | undefined): Site {
   const summary = latest?.summary ?? emptySummary()
@@ -10,7 +15,7 @@ function toSite(s: SiteRow, latest: SnapshotRow | undefined): Site {
     id: String(s.id),
     url: s.url,
     platform: s.platform,
-    title: s.title,
+    title: titleOf(s),
     kind: s.kind,
     total: latest?.total ?? 0,
     classified: summary.total,
@@ -18,6 +23,7 @@ function toSite(s: SiteRow, latest: SnapshotRow | undefined): Site {
     lastAnalyzedAt: s.lastAnalyzedAt,
     lastError: null,
     active: true,
+    manual: s.manual,
   }
 }
 
@@ -67,6 +73,11 @@ export function localSource(database: SentinelDB): DataSource {
           analyzedAt: s.analyzedAt,
           total: s.total,
           negativeRatio: negativeRatio(s.summary.polarity),
+          polarity: s.summary.polarity,
+          flagged: Object.values(s.summary.legalFlags).reduce((a, b) => a + b, 0),
+          models: s.models,
+          seconds: s.seconds,
+          stopped: s.stopped,
         })),
         limitReached: latest?.limitReached ?? false,
       }
@@ -96,8 +107,8 @@ export function localSource(database: SentinelDB): DataSource {
           {
             key: String(r.id),
             siteId: String(r.siteId),
-            siteTitle: site.title,
-            siteUrl: site.url,
+            siteTitle: titleOf(site),
+            siteUrl: linkOf(site.url) ?? '',
             platform: site.platform,
             kind: r.kind,
             body: r.body,

@@ -27,6 +27,8 @@ export function platformLabel(p: string): string {
     dc: 'DC인사이드',
     ruliweb: '루리웹',
     fmkorea: '에펨코리아',
+    generic: '기타 사이트',
+    manual: '직접 붙여넣기',
   }
   return map[p] ?? p
 }
@@ -50,4 +52,15 @@ const SHORT = new Intl.DateTimeFormat('ko-KR', {
 export function fmtShort(iso: string): string {
   const p = Object.fromEntries(SHORT.formatToParts(new Date(iso)).map((x) => [x.type, x.value]))
   return `${p.month}.${p.day} ${p.hour}:${p.minute}`
+}
+
+const PROVIDER_NAMES: Record<string, string> = {
+  groq: 'Groq', zai: 'Z.ai', openrouter: 'OpenRouter', openai: 'OpenAI', anthropic: 'Claude', ollama: '로컬',
+}
+
+/** 'groq:openai/gpt-oss-120b' → 'Groq gpt-oss-120b' */
+export function modelLabel(ref: string): string {
+  const i = ref.indexOf(':')
+  const provider = ref.slice(0, i)
+  return `${PROVIDER_NAMES[provider] ?? provider} ${ref.slice(i + 1).split('/').at(-1)}`
 }

@@ -11,7 +11,7 @@ export function emptySummary(): Summary {
   }
 }
 
-export function summarize(items: Item[]): Summary {
+export function summarize(items: Pick<Item, 'classification' | 'deleted'>[]): Summary {
   const s = emptySummary()
   for (const it of items) {
     const c = it.classification

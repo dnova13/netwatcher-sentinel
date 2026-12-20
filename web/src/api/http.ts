@@ -66,7 +66,8 @@ export async function apiFetch(path: string, init: RequestInit = {}, retry = tru
   // FormData(파일 업로드)는 브라우저가 경계값을 넣은 Content-Type 을 직접 단다
   if (typeof init.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   const res = await fetch(`${API}${path}`, { ...init, headers, credentials: 'same-origin' })
-  if (res.status === 401 && retry && !path.startsWith('/auth/')) {
+  // 관리자 페이지는 별도 쿠키를 쓰므로 일반 로그인을 되살리거나 풀지 않는다
+  if (res.status === 401 && retry && !path.startsWith('/auth/') && !path.startsWith('/admin/')) {
     if (await refreshAccessToken()) return apiFetch(path, init, false)
     setAccessToken(null)
     onLoggedOut?.()

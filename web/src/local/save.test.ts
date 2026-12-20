@@ -52,7 +52,7 @@ function done(at: string, pol: { 긍정: number; 중립: number; 부정: number 
       legal_flags: {},
     },
     limit_reached: false,
-    stopped: null,
+    stopped: null, models: {}, seconds: 1,
     analyzed_at: at,
   }
 }

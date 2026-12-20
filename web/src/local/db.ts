@@ -10,6 +10,7 @@ export interface SiteRow {
   kind: 'post' | 'board'
   createdAt: string
   lastAnalyzedAt: string | null
+  manual?: boolean // 복사해 붙여넣은 댓글 (다시 붙여넣으면 앞 결과에 더한다)
 }
 
 export interface SnapshotRow {
@@ -18,10 +19,12 @@ export interface SnapshotRow {
   analyzedAt: string
   total: number
   limitReached: boolean
-  stopped: string | null // null | budget | rate_limited
+  stopped: string | null // null | budget | rate_limited | error
   model: string
   promptVersion: string
   summary: Summary
+  models?: Record<string, number> // 실제로 판정한 AI → 건수
+  seconds?: number // 판정에 걸린 시간
 }
 
 export interface ItemRow {
@@ -40,10 +43,20 @@ export interface ItemRow {
   authorId: string | null
 }
 
+/** 서버가 뒤에서 돌리는 분석. 결과를 저장하면 지운다 */
+export interface JobRow {
+  id: string // 서버가 준 작업 번호. 이 번호를 가진 브라우저만 결과를 받을 수 있다
+  kind: 'link' | 'paste' | 'rejudge' // rejudge: 저장해 둔 글을 다시 판정
+  url: string
+  title: string | null
+  startedAt: string
+}
+
 export class SentinelDB extends Dexie {
   sites!: EntityTable<SiteRow, 'id'>
   snapshots!: EntityTable<SnapshotRow, 'id'>
   items!: EntityTable<ItemRow, 'id'>
+  jobs!: EntityTable<JobRow, 'id'>
 
   constructor(name = 'netwatcher-sentinel') {
     super(name)
@@ -52,6 +65,7 @@ export class SentinelDB extends Dexie {
       snapshots: '++id, siteId, analyzedAt',
       items: '++id, siteId, snapshotId, flagged, [siteId+flagged]',
     })
+    this.version(2).stores({ jobs: 'id, startedAt' })
   }
 }
 

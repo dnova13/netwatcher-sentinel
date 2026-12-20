@@ -16,6 +16,8 @@ export interface AppConfig {
   allow_signup: boolean
   max_items_per_analysis: number
   board_include_body: boolean
+  /** false 면 서버가 사이트에 접속하지 않고 붙여넣은 댓글만 분석한다 */
+  auto_collect: boolean
 }
 
 export interface Classification {
@@ -52,6 +54,8 @@ export interface Site {
   lastAnalyzedAt: string | null
   lastError: string | null
   active: boolean
+  /** 직접 붙여넣은 글: 서버가 수집하지 않으므로 수집·감시 버튼을 숨긴다 */
+  manual?: boolean
 }
 
 export interface DailyCount {
@@ -73,6 +77,12 @@ export interface SnapshotPoint {
   analyzedAt: string
   total: number
   negativeRatio: number
+  polarity: Record<Polarity, number>
+  flagged: number
+  /** 실제로 판정한 AI → 건수. 예전 기록에는 없다 */
+  models?: Record<string, number>
+  seconds?: number
+  stopped: string | null
 }
 
 export interface Dashboard {

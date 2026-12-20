@@ -6,13 +6,15 @@ import { useApp } from '../app/context'
 import { fmtDateTime, fmtNum, fmtPct, platformLabel } from '../app/format'
 import { useAnalyze } from '../app/useAnalyze'
 import { negativeRatio, sortedEntries } from '../data/aggregate'
+import { linkOf } from '../local/paste'
+import { ModelCompare } from '../components/ModelCompare'
 import { ChartCard } from '../components/ChartCard'
 import { CountTable, DailyChart, DailyTable, EmotionChart, SnapshotChart, SnapshotTable } from '../components/charts'
 import { FlaggedTable } from '../components/FlaggedTable'
 import { ItemsTable } from '../components/ItemsTable'
+import { LinkFailureNote } from '../components/LinkFailureNote'
 import { PolarityLegend } from '../components/Legend'
 import { PolarityBar } from '../components/PolarityBar'
-import { ProgressBar } from '../components/ProgressBar'
 import { StatTile } from '../components/StatTile'
 import { db } from '../local/db'
 import { deleteSite } from '../local/save'
@@ -31,7 +33,7 @@ export function SitePage() {
     return (
       <div>
         <p className="error">{dash.error.message}</p>
-        <Link to="/">← 목록으로</Link>
+        <Link to="/sites">← 목록으로</Link>
       </div>
     )
   }
@@ -65,7 +67,7 @@ function SiteView({ d }: { d: Dashboard }) {
           note={`${fmtNum(strong)}건 · 욕설, 격앙, 과장`}
         />
         <StatTile
-          label={config.storage_mode === 'local' ? '법적 검토 (이번 분석)' : '법적 검토'}
+          label={config.storage_mode === 'local' && !site.manual ? '법적 검토 (이번 분석)' : '법적 검토'}
           value={fmtNum(flaggedCount)}
           note={flaggedCount ? sortedEntries(summary.legalFlags).map(([k, v]) => `${k} ${v}`).join(' · ') : '없음'}
           tone={flaggedCount ? 'alert' : 'default'}
@@ -101,7 +103,9 @@ function SiteView({ d }: { d: Dashboard }) {
         </ChartCard>
       </div>
 
-      {config.storage_mode === 'local' && d.snapshots.length > 1 && (
+      {d.snapshots.some((s) => s.models) && <ModelCompare snapshots={d.snapshots} />}
+
+      {config.storage_mode === 'local' && !site.manual && d.snapshots.length > 1 && (
         <ChartCard
           title="분석할 때마다의 부정 비율"
           subtitle={`이 브라우저에서 ${d.snapshots.length}번 분석`}
@@ -157,35 +161,61 @@ function SiteHeader({ d }: { d: Dashboard }) {
     if (!window.confirm('이 링크의 분석 결과와 법적 검토 글을 이 브라우저에서 모두 지웁니다. 되돌릴 수 없습니다.')) return
     await deleteSite(db, Number(site.id))
     await qc.invalidateQueries()
-    navigate('/')
+    navigate('/sites')
   }
 
   return (
     <section className="site-header">
-      <Link to="/" className="small">← 사이트 목록</Link>
+      <Link to="/sites" className="small">← 사이트 목록</Link>
       <div className="site-meta small muted">
         {platformLabel(site.platform)} · {site.kind === 'board' ? '게시판 글 분석' : '댓글 분석'} · 마지막 분석{' '}
         {fmtDateTime(site.lastAnalyzedAt)}
       </div>
       <h2>{site.title ?? site.url}</h2>
-      <a href={site.url} target="_blank" rel="noreferrer noopener" className="small mono">{site.url}</a>
+      {linkOf(site.url) && (
+        <a href={site.url} target="_blank" rel="noreferrer noopener" className="small mono">{site.url}</a>
+      )}
       <div className="actions">
         {isLocal ? (
           <>
-            <button type="button" className="primary" disabled={analyze.running} onClick={() => analyze.start(site.url)}>
-              다시 분석
+            {site.manual ? (
+              <Link to={`/?${new URLSearchParams({ url: site.url, title: site.title ?? '' })}`}>{site.kind === 'board' ? '게시글' : '댓글'} 더 붙여넣기</Link>
+            ) : (
+              <button type="button" className="primary" disabled={analyze.running} onClick={() => analyze.start(site.url)}>
+                다시 분석
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={analyze.running}
+              title="저장해 둔 같은 글을 지금 설정된 AI 로 다시 판정합니다"
+              onClick={() => analyze.start({ rejudge: Number(site.id), url: site.url })}
+            >
+              같은 글로 다시 판정
             </button>
             <button type="button" disabled={analyze.running} onClick={remove}>삭제</button>
           </>
+        ) : site.manual ? (
+          <Link to="/paste">글 더 붙여넣기</Link>
         ) : (
           <>
-            <button type="button" className="primary" onClick={pollNow}>지금 수집</button>
-            <button type="button" onClick={toggleActive}>{site.active ? '감시 끄기' : '감시 켜기'}</button>
+            {config.auto_collect ? (
+              <>
+                <button type="button" className="primary" onClick={pollNow}>지금 수집</button>
+                <button type="button" onClick={toggleActive}>{site.active ? '감시 끄기' : '감시 켜기'}</button>
+              </>
+            ) : (
+              <span className="muted small">자동 수집 꺼짐</span>
+            )}
           </>
         )}
       </div>
       {site.lastError && <p className="error small">최근 오류: {site.lastError}</p>}
-      {analyze.progress && <ProgressBar progress={analyze.progress} onCancel={analyze.cancel} />}
+      {analyze.failure && (
+        <LinkFailureNote failure={analyze.failure}>
+          <Link to={`/?${new URLSearchParams({ url: site.url, title: site.title ?? '' })}`}>붙여넣기로 분석</Link>
+        </LinkFailureNote>
+      )}
       {analyze.error && <p className="error" role="alert">{analyze.error}</p>}
       {analyze.notice && <p className="notice">{analyze.notice}</p>}
       {msg && <p className="notice">{msg}</p>}
