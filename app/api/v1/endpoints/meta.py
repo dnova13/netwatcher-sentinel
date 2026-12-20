@@ -16,4 +16,5 @@ async def app_config(request: Request) -> AppConfig:
         allow_signup=cfg.is_db_mode and cfg.ALLOW_SIGNUP,
         max_items_per_analysis=cfg.MAX_ITEMS_PER_ANALYSIS,
         board_include_body=cfg.BOARD_INCLUDE_BODY,
+        auto_collect=cfg.AUTO_COLLECT,
     )

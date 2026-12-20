@@ -8,11 +8,13 @@ from app.api.v1.router import build_router
 from app.core.config import Settings, settings
 from app.core.exceptions import register_exception_handlers
 from app.db.engine import engine
+from app.services.analyze_jobs import jobs
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
+    await jobs.close()  # 돌고 있던 local 분석을 멈춘다
     # 종료 시 커넥션 풀 정리
     await engine.dispose()
 

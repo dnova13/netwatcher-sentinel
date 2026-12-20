@@ -31,3 +31,4 @@ class AppConfig(BaseModel):
     allow_signup: bool
     max_items_per_analysis: int
     board_include_body: bool
+    auto_collect: bool
