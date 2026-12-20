@@ -37,17 +37,26 @@ class Source(Base):
 
 
 class SiteProfile(Base):
-    """범용 추출기가 학습한 사이트별 규칙 (5단계에서 사용)."""
+    """처음 보는 사이트에서 찾은 댓글 위치 규칙. 사용자마다 따로 둔다.
+
+    status: analyzing → draft(사람 확인 대기) → verified | rejected, 분석 실패는 failed,
+    쓰다가 구조가 바뀌면 broken
+    """
 
     __tablename__ = "site_profiles"
-    __table_args__ = (UniqueConstraint("domain", "version"),)
+    __table_args__ = (UniqueConstraint("owner_id", "domain", "version"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     domain: Mapped[str] = mapped_column(Text)
-    extractor: Mapped[str] = mapped_column(Text)  # network | dom | llm
+    url: Mapped[str] = mapped_column(Text)  # 분석에 쓴 링크
+    extractor: Mapped[str] = mapped_column(Text)  # dom | llm
     rules: Mapped[dict[str, Any]] = mapped_column(JSONB)
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     status: Mapped[str] = mapped_column(Text, default="draft", server_default="draft")
+    # 사람에게 보여줄 후보와 미리보기. 남의 글이 들어 있으므로 확인이 끝나면 지운다
+    candidates: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    empty_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     fail_reason: Mapped[str | None] = mapped_column(Text)
     verified_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

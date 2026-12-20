@@ -1,4 +1,4 @@
-"""운영 테이블: 일일 예산 카운터, 설정 이력, 감사 로그."""
+"""운영 테이블: 일일 예산 카운터, 설정, 설정 이력, 감사 로그."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -40,3 +40,15 @@ class AuditLog(Base):
     target: Mapped[str | None] = mapped_column(Text)
     detail: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AppSetting(Base):
+    """관리자 페이지에서 바꾼 설정. API 키는 암호화한 값만 넣는다."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

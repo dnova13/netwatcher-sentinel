@@ -2,13 +2,15 @@
 from app.db.base import Base
 from app.models.classification import ClassificationFinal, ClassificationRun, ReviewQueue
 from app.models.content import Comment, CommentAuthorRaw, CommentVersion, Post
+from app.models.gold import GoldEval, GoldItem
 from app.models.legal import Case, EvidenceFile, LegalCandidate
-from app.models.ops import AuditLog, BudgetCounter, SettingsHistory
+from app.models.ops import AppSetting, AuditLog, BudgetCounter, SettingsHistory
 from app.models.source import AnalysisRun, SiteProfile, Source, WatchTarget
 from app.models.user import User
 
 __all__ = [
     "AnalysisRun",
+    "AppSetting",
     "AuditLog",
     "Base",
     "BudgetCounter",
@@ -19,6 +21,8 @@ __all__ = [
     "CommentAuthorRaw",
     "CommentVersion",
     "EvidenceFile",
+    "GoldEval",
+    "GoldItem",
     "LegalCandidate",
     "Post",
     "ReviewQueue",

@@ -78,6 +78,7 @@ class ClassificationFinal(Base):
 
 class ReviewQueue(Base):
     __tablename__ = "review_queue"
+    __table_args__ = (Index("ix_review_queue_comment_id", "comment_id", "version"),)
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     comment_id: Mapped[int] = mapped_column(BigInteger)
@@ -85,4 +86,5 @@ class ReviewQueue(Base):
     reason: Mapped[str] = mapped_column(Text)  # hard_disagree | tie | low_conf | legal | low_votes
     status: Mapped[str] = mapped_column(Text, default="open", server_default="open", index=True)
     resolved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
