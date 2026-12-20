@@ -1,7 +1,7 @@
 # netwatcher-sentinel — 댓글·글 감정 모니터링 및 증거 수집 시스템 설계서 v3
 
 > 용도: 구현의 기준 문서. 1~2장은 기획, 3장 이후는 기술 설계.
-> 작성일: 2026-12-18 / 수정일: 2026-12-19 / 상태: v3 (저장 모드·로그인·분석 단위 반영, 4단계 수집 범위 조사, 5·6단계 구현 메모 반영, 미결정 사항은 17장)
+> 작성일: 2026-12-18 / 수정일: 2026-12-20 / 버전: v3
 
 ---
 
@@ -10,9 +10,9 @@
 | 버전 | 날짜 | 내용 |
 |---|---|---|
 | v1 | 2026-12-18 | 초안 |
-| v2 | 2026-12-18 | 수집 대상 확정(블라인드 제외), 무료 클라우드 API 중심 모델 풀, 배치 분류, 작성자 원본 처리·HMAC·본문 스냅샷, 테이블 추가, 구현 순서 조정 |
-| v3 | 2026-12-19 | 저장 모드 2가지(db/local), JWT 로그인과 사용자별 완전 분리, 분석 단위 재정의(댓글/게시판 글), 분석 1회 최대 1,000건, React 화면 앞당김, local 모드 법적 검토 목록, 구현 순서 재조정 |
-| v3 보완 | 2026-12-19 | 6단계 구현 반영: 직접 붙여넣기(9.5), 합의 흐름과 무료 모델 교체, 정답 세트 테이블 |
+| v2 | 2026-12-18 | 수집 대상 확정(블라인드 제외), 무료 클라우드 API 중심 모델 풀, 배치 분류, 작성자 원본 처리·HMAC·본문 스냅샷, 테이블 추가 |
+| v3 | 2026-12-19 | 저장 모드 2가지(db/local), JWT 로그인과 사용자별 완전 분리, 분석 단위 재정의(댓글/게시판 글), 분석 1회 최대 1,000건, React 화면, local 모드 법적 검토 목록 |
+| v3 보완 | 2026-12-19 | 직접 붙여넣기(9.5), 합의 흐름과 무료 모델 교체, 정답 세트 테이블 |
 | v3 보완 | 2026-12-19 | 관리자 페이지(12.1): 로컬 AI 선택, 클라우드 키 암호화 저장, 순서, 유료 비용 한도. `app_settings` 테이블 |
 | v3 보완 | 2026-12-20 | 링크를 기본으로, 링크로 안 되면 상세한 이유와 붙여넣기 안내(5.5), local 모드 붙여넣기(9.6), DC 글 댓글 |
 
@@ -35,7 +35,7 @@
 | 동영상 | YouTube | 공식 Data API v3 |
 | 뉴스 | 네이버 뉴스, 다음 뉴스 | **붙여넣기** (robots.txt 가 자동 접속을 금지, 5.3) |
 | 커뮤니티 | 루리웹 | HTML 어댑터 (게시판 글, 글 댓글) |
-| 커뮤니티 | DC인사이드 | 갤러리 글은 HTML 어댑터, 글 댓글은 헤드리스 브라우저로 화면을 읽음. 이용약관 제16조가 동의 없는 크롤링을 금지하지만 사용자가 알고 쓰기로 함(2026-12-20) |
+| 커뮤니티 | DC인사이드 | 갤러리 글은 HTML 어댑터, 글 댓글은 헤드리스 브라우저로 화면을 읽음. 이용약관 제16조가 동의 없는 크롤링을 금지 |
 | 커뮤니티 | 에펨코리아 | **붙여넣기** (robots.txt 가 자동 접속을 금지) |
 | 기타 | 그 밖의 사이트 | 붙여넣기 |
 
@@ -173,7 +173,7 @@ class Adapter(Protocol):
     async def fetch_post(self, url: str) -> PostRaw: ...
     async def fetch_comments(self, post: PostRaw) -> AsyncIterator[CommentRaw]: ...
     async def check_exists(self, comment_ref: CommentRef) -> bool: ...   # 삭제 감지
-    async def list_posts(self, board: BoardRef, since) -> AsyncIterator[PostRaw]: ...  # 게시판 단위 (6단계)
+    async def list_posts(self, board: BoardRef, since) -> AsyncIterator[PostRaw]: ...  # 게시판 단위
 ```
 
 - v3: 어댑터는 링크 종류에 따라 두 가지 결과를 낸다. 수집 결과의 각 항목은 `kind = comment | post`를 가진다.
@@ -190,13 +190,13 @@ class Adapter(Protocol):
 
 ### 5.3 플랫폼별 방식과 주의점
 - **YouTube**: Data API v3 `commentThreads.list`, `comments.list`. 일 10,000 units 쿼터를 `budget_counters`로 관리. 작성자는 `authorChannelId`를 플랫폼 작성자 ID로 저장.
-**4단계 조사 결과 (2026-12-19)**: 일반 방문자가 보는 페이지(HTML)를 이 프로그램 이름의 User-Agent 로 읽고, robots.txt 를 지키는 범위만 구현했다. 사이트 내부 API 를 SDK 헤더·토큰으로 흉내 내는 방식, 브라우저로 위장하는 방식은 쓰지 않는다.
+**사이트별 조사 결과 (2026-12-19)**: 일반 방문자가 보는 페이지(HTML)를 이 프로그램 이름의 User-Agent 로 읽고, robots.txt 를 지키는 범위만 구현했다. 사이트 내부 API 를 SDK 헤더·토큰으로 흉내 내는 방식, 브라우저로 위장하는 방식은 쓰지 않는다.
 
 | 사이트 | robots.txt (일반 수집기) | 댓글 위치 | 결정 |
 |---|---|---|---|
-| 네이버 뉴스 | `n.news.naver.com`, `apis.naver.com` 모두 `Disallow: /` | commentBox JSON API | 보류 |
-| 다음 뉴스 | `v.daum.net`, `news.daum.net` `Disallow: /` | 익명 토큰 + 내부 API | 보류 |
-| 에펨코리아 | `Disallow: /` | - | 보류 |
+| 네이버 뉴스 | `n.news.naver.com`, `apis.naver.com` 모두 `Disallow: /` | commentBox JSON API | 붙여넣기 |
+| 다음 뉴스 | `v.daum.net`, `news.daum.net` `Disallow: /` | 익명 토큰 + 내부 API | 붙여넣기 |
+| 에펨코리아 | `Disallow: /` | - | 붙여넣기 |
 | DC인사이드 | 허용, 일부 갤러리만 금지 | 스크립트가 실행돼야 나옴 | 갤러리 목록(HTML) + 글 댓글(헤드리스 브라우저로 화면의 쪽 번호를 눌러 읽음, 최대 10쪽) |
 | 루리웹 | 허용, 일부 검색·정렬 파라미터만 금지 | 글 페이지 HTML (첫 댓글 페이지) | 게시판 글 + 글 댓글 구현 |
 
@@ -389,14 +389,14 @@ budget:
 - **고정**: `temperature=0`.
 - 무료 API는 약관상 입력이 기록·학습에 쓰일 수 있으므로 원칙 4번(익명 본문만)을 반드시 지킨다.
 
-**5단계 구현 메모 (2026-12-19)**
+**구현 메모**
 - `FallbackClassifier`(classifiers/chain.py): single → `fallback_chain` 순서. 429·일시 장애·인증 실패면 다음 모델로 넘어가고, 실패한 모델은 그 작업 안에서 다시 부르지 않는다. 실제 처리한 공급자·모델은 `classification_runs` 에 행마다 기록된다
 - `BudgetGate`: 무료 공급자는 `daily_calls`, 유료(anthropic·openai)는 `daily_paid_usd` 와 `pricing` 단가표. 단가표에 없는 유료 모델은 부르지 않는다. 호출 비용은 `classification_runs.cost_usd` 에 남는다. db 모드는 `budget_counters`, local 모드는 Redis 카운터
 - Claude 어댑터: 공식 anthropic SDK, `claude-opus-5-5`, 구조화 출력(엄격 JSON 스키마), `effort`(분류 기본 low, 재검증 설정은 medium), 생각은 모델 기본(적응형), temperature 미전송, 안전 거부 시 서버 폴백(`server-side-fallback-2026-07-01`, `fallbacks: "default"`), 그래도 거부면 `blocked`
 - 법적 재검증: 플래그 건만 다시 판정해 최종 `legal_flag` 를 덮어쓴다. 플래그가 빠지면 `legal` 검토 항목을 `auto_cleared` 로 닫는다. 키가 없거나 실패하면 원래 판정 유지
 - Ollama: `/api/chat` + `format`(엄격 스키마)
 
-**6단계 구현 메모 (2026-12-19)**
+**구현 메모**
 - Ollama: 생각 과정을 끄고(`think: false`) 입력 길이 12,288, 배치 10건. 원격 서버의 `qwen3:8b` 실측은 10건 약 48초, 25건 약 124초(건당 약 5초). 하루 1,000건이면 약 80분
 - 분류 작업은 6분이 지나면 새 배치를 시작하지 않고 저장 후 끝낸다(작업 제한 20분). 남은 건은 스케줄러가 3분마다 이어서 넣는다
 - 폴백 순서: Groq → Z.ai `glm-4.7-flash` → Z.ai `glm-4.5-flash` → Ollama `qwen3:4b-instruct`(`OLLAMA_BASE_URL` 이 있을 때만. 10건 약 11초로 8B 의 4배 빠르고 감정 정확도는 같았다. 심한 글은 4B 가 11번 중 6번, 8B 가 8번 찾아 둘 다 믿기 어렵다). 2026-12-19 실측에서 `glm-4.7-flash` 는 서버 과부하로 계속 거절했고, `glm-4.5-flash` 는 생각 과정을 끄면 10건에 약 43초, 켜면 1분 안에 답하지 못했다. 그래서 Z.ai 는 `extra_body` 로 생각 과정을 끄고 시간 제한을 150초로 둔다
@@ -446,7 +446,7 @@ else:
 if any(v.legal_flag for v in votes): create_legal_candidate(status="new")
 ```
 
-**6단계 구현 메모 (2026-12-19)**
+**구현 메모**
 - 기본 모델의 판정을 한 표로 다시 쓰고 나머지 모델만 차례로 부른다. 쓸 수 있는 모델이 2개 미만이면 합의를 건너뛴다
 - 모델이 답하지 못하면 기존 판정을 그대로 두고 다음 분류 작업 때 다시 시도한다
 - 열린 검토 항목은 댓글당 1개. 사람이 정한 판정(`method='human'`)은 합의·재검증이 바꾸지 않는다
@@ -474,7 +474,7 @@ if any(v.legal_flag for v in votes): create_legal_candidate(status="new")
 5. MinIO에 오브젝트 잠금으로 업로드. **처음에는 governance 모드**로 운영하고, 보관 기간이 정해지면 compliance 모드로 전환한다. DB에는 경로와 해시만 기록.
 6. 접근은 서명된 단기 URL만 발급, 조회/다운로드는 `audit_log`에 기록.
 
-**5단계 구현 메모 (2026-12-19)**
+**구현 메모**
 - 흐름: 분류 작업 끝 → 법적 재검증(`legal_reverify`, 키가 있으면) → `create_candidates` → `evidence` 큐 → `workers/evidence.py`
 - 캡처 전 robots.txt 확인. 막힌 주소는 `evidence_status=skipped` 로 두고 수동 업로드를 안내한다
 - 확보 파일: `screenshot_full`, `screenshot_item`(유튜브 `ytd-comment-thread-renderer`, 루리웹 `#ct_{id}`/`.board_main_view`, DC `.view_content_wrap`), `html`, `mhtml`(CDP `Page.captureSnapshot`), `manifest`(URL·최종 URL·HTTP 상태·시각·환경·파일별 해시 JSON)
@@ -501,7 +501,7 @@ if any(v.legal_flag for v in votes): create_legal_candidate(status="new")
 ### 9.4 수동 보완
 - 자동 캡처가 실패한 사이트(로그인 필요, 차단)는 사람이 찍은 캡처를 업로드할 수 있다. 업로드 파일도 해시와 TSA 토큰을 똑같이 처리하고 `kind=manual_upload`로 구분한다.
 
-### 9.5 직접 붙여넣기 (6단계)
+### 9.5 직접 붙여넣기 (db 모드)
 - 링크로 읽을 수 없는 사이트용. 사용자가 본 글의 링크·제목·본문·닉네임·작성 시각을 옮겨 적고 캡처를 올린다.
 - 서버는 그 링크에 **접속하지 않는다**. robots 확인, 수집, 자동 캡처를 모두 하지 않는다.
 - 분류는 다른 글과 똑같이 한다. 사용자가 법적 문제 종류를 고르면 모델 판정을 기다리지 않고 법적 검토에 올린다(`judged_by="사용자"`, `evidence_status=skipped`).
@@ -527,12 +527,12 @@ if any(v.legal_flag for v in votes): create_legal_candidate(status="new")
 - `comments.kind`(`comment | post`) 추가. 게시판 글도 같은 테이블에 저장한다.
 - `analysis_runs` 추가: 수집·분석 1회 기록.
 
-**5단계 (마이그레이션 0003)**
+**마이그레이션 0003**
 - `legal_candidates`: `owner_id`(필수), `target_id`, `kind`, `platform`, `post_title`, `posted_at`, `collected_at`, `judged_by`, `evidence_status`(기본 pending), `evidence_error`, `updated_at`, 유니크 `(comment_id, version)`
 - `evidence_files`: `size_bytes`, `content_type`, `filename`, `tsa_status`(granted | failed | disabled), `tsa_time`, `uploaded_by`, `note`, `created_at`
 - `audit_log.detail`(jsonb): 변경 전후 값, 해시 등
 
-**6단계 (마이그레이션 0004)**
+**마이그레이션 0004**
 - `review_queue.resolved_at`
 - `gold_items`: 정답 세트. `owner_id`, `platform`, `context`, `body`, `body_hash`, `label`, `labeled_at`. 원문이 지워져도 채점할 수 있게 본문을 복사해 둔다
 - `gold_evals`: 채점 1회. `owner_id`, `model`, `prompt_version`, `status`, `total`, `predictions`, `metrics`, `error`
@@ -734,7 +734,7 @@ CREATE TABLE audit_log (
 - `app_settings(key PK, value jsonb, updated_at)`: 관리자 페이지 설정 (12.1). 키는 암호문만 저장.
 - 인덱스: `comments(posted_at)`, `classification_runs(comment_id, version)`, `classification_final(polarity, decided_at)`, `legal_candidates(status)`, `review_queue(status)`, `comment_authors_raw(expires_at)`.
 - 집계 뷰: `mv_daily_sentiment(source_id, date, polarity, emotion, intensity, count)` 주기적 refresh.
-- 정리 작업: 매일 `comment_authors_raw`의 만료분 삭제. 트랙 A 원문(`comments.body`)은 N일 후 NULL 처리 (기간 미결정).
+- 정리 작업: 매일 `comment_authors_raw`의 만료분 삭제.
 
 ---
 
@@ -756,7 +756,7 @@ CREATE TABLE audit_log (
 | `/models/gold`, `/models/evals` | 정답 세트와 모델 채점 |
 | `/admin/*` | 관리자 페이지 (12.1). 합의 모드와 기준은 `config/classifier.yaml` 로만 바꾼다 |
 
-**v3 추가** (5단계에서 위 `/legal/candidates/*` 를 아래처럼 구현)
+**v3 추가** (위 `/legal/candidates/*` 의 구현)
 
 | 엔드포인트 | 모드 | 설명 |
 |---|---|---|
@@ -794,25 +794,24 @@ next, finished
 - 전체로는 동시에 5개까지 돌리고, 받아 가지 않은 결과는 50개까지 둔다(넘으면 오래된 것부터 지움). 서버를 끄면 모두 사라진다.
 - 메모리를 쓰므로 API 프로세스는 하나여야 한다.
 
-인증: JWT. 권한: `viewer / reviewer / admin`. `/legal/*`는 reviewer 이상, `/settings/*`는 admin. 사이트 확인은 등록한 본인(6단계에서 변경). (v3: 2단계에서는 역할 구분 없이 로그인 사용자 모두 자기 데이터를 관리한다. 첫 가입자는 admin) 대시보드용 API는 작성자 원본 표기를 반환하지 않는다.
+인증: JWT. 권한: `viewer / reviewer / admin`. `/legal/*`는 reviewer 이상, `/settings/*`는 admin. 사이트 확인은 등록한 본인. (v3: 역할 구분 없이 로그인 사용자 모두 자기 데이터를 관리한다. 첫 가입자는 admin) 대시보드용 API는 작성자 원본 표기를 반환하지 않는다.
 
 ---
 
 ## 12. 웹 프론트
 
-**v3**: React 화면을 3단계로 앞당긴다. 같은 화면 코드가 모드에 따라 데이터 출처만 바꾼다 (db: 서버 API / local: IndexedDB).
+**v3**: 같은 화면 코드가 모드에 따라 데이터 출처만 바꾼다 (db: 서버 API / local: IndexedDB).
 - 화면: 로그인(db만), 링크 입력과 분석, 사이트(링크)별 대시보드(감정 비율, 일별 추이, 세부 감정 분포, 강도), 댓글·글 목록, 법적 검토 목록
 - local 모드는 어느 화면에서든 위쪽 표시줄에 분석 진행률을 보여주고, 분석이 끝나면 스냅샷으로 저장한다
-- 구현 메모 (3단계): 차트 색은 긍정 파랑·부정 빨강·중립 회색(색각 검증 통과), 모든 차트에 "표로 보기", 어두운 화면 지원. local 모드는 다시 분석하면 이전 항목은 지우고 요약(추이용)과 법적 검토 항목만 남긴다
+- 구현 메모: 차트 색은 긍정 파랑·부정 빨강·중립 회색(색각 검증 통과), 모든 차트에 "표로 보기", 어두운 화면 지원. local 모드는 다시 분석하면 이전 항목은 지우고 요약(추이용)과 법적 검토 항목만 남긴다
 
 
-- **Metabase (먼저)**: 감정 비율, 시계열, 출처별 비교, 세부 감정 분포. 집계 뷰만 읽는 DB 계정 사용.
+- **Metabase**: 감정 비율, 시계열, 출처별 비교, 세부 감정 분포. 집계 뷰만 읽는 DB 계정 사용.
 - **React (직접 개발)**:
   - 법적 후보 검토: 원문과 맥락, 모델별 판정 비교, 증거 미리보기, 확정/기각, 메모, 수동 업로드
   - 검토 큐
   - 모델 품질 (일치율, 혼동 행렬, 호출량/비용, 무료 한도 잔량)
   - 설정 (모드, 모델 선택, 수집 대상 on/off, 출처별 덮어쓰기)
-- 화면 우선순위: 대시보드 → 법적 후보 검토 → 나머지.
 
 ### 12.1 관리자 페이지 (`/admin`, 두 모드 공통)
 
@@ -856,7 +855,7 @@ next, finished
 
 ## 15. 테스트와 평가
 
-- **골드셋**: 직접 라벨링한 200개로 시작. 모델별 정확도, 혼동 행렬, 법적 플래그 재현율 측정. 모델/프롬프트 변경 시 회귀 테스트.
+- **골드셋**: 직접 라벨링한 문장으로 모델별 정확도, 혼동 행렬, 법적 플래그 재현율 측정. 모델/프롬프트 변경 시 회귀 테스트.
 - 어댑터: 저장된 HTML/JSON 픽스처로 단위 테스트 (respx로 httpx 모킹).
 - 배치 분류: 결과 누락, 순번 뒤섞임, 개수 불일치 케이스 테스트.
 - 합의 엔진: 불일치 케이스 표 기반 테스트.
@@ -865,7 +864,7 @@ next, finished
 
 ---
 
-## 16. 구현 순서와 디렉터리
+## 16. 디렉터리
 
 ```
 netwatcher-sentinel/
@@ -883,20 +882,9 @@ netwatcher-sentinel/
  └ docker-compose.yml
 ```
 
-| 단계 | 내용 |
-|---|---|
-| 1 | ✅ DB 마이그레이션, 링크 등록 API, YouTube 어댑터, Groq 배치 분류, 결과 저장, Metabase |
-| 2 | ✅ 저장 모드 설정, JWT 로그인, 사용자별 분리, 1,000건 상한, local 모드 분석 API |
-| 3 | ✅ React 프론트: 대시보드, 차트, IndexedDB 저장, 법적 검토 목록 |
-| 4 | ✅ 루리웹(게시판 글·글 댓글), DC(갤러리 글) 어댑터, robots.txt·요청 간격·차단 감지 공통 계층. 네이버·다음·에펨은 robots.txt 로 보류 |
-| 5 | ✅ 고소 증거 파이프라인(db 모드: 후보 생성, Playwright 캡처, SHA-256, RFC 3161, MinIO 잠금, 서명 링크, 감사 로그, 검토 화면), Claude·Ollama 어댑터, 폴백 체인, 유료 비용 상한, 법적 재검증 |
-| 6 | ✅ 직접 붙여넣기, parallel 모드, 합의 엔진, 골드셋 평가, 모델 품질 화면 |
-
-**첫 구현 단위**: 1단계 — Docker Compose(postgres, redis, metabase), DB 스키마, `POST /targets`로 YouTube 링크 등록, 댓글 수집, Groq 배치 분류, `classification_final` 저장.
-
 ---
 
-## 17. 리스크와 미결정 사항
+## 17. 리스크와 제약
 
 ### 리스크
 - 네이버/다음/커뮤니티의 구조 변경, 차단 정책, 약관 리스크
@@ -906,16 +894,12 @@ netwatcher-sentinel/
 - 클라우드 모델의 안전 필터 차단율, 한국어 성능은 실측 필요
 - 법적 요건(공연성, 특정성, 모욕/명예훼손 구분) 해석은 변호사 검토 필요
 
-### 미결정
+### 사이트별 제약 (2026-12-20 확인)
+- 네이버·다음 뉴스, 에펨코리아: robots.txt 가 일반 수집기를 전부 막으므로 서버가 접속하지 않는다
+- DC: 이용약관 제16조와 금지 행위 13번이 사전 서면 동의 없는 크롤링을 금지한다. 누를 때만 읽고, robots.txt 가 막은 갤러리는 열지 않으며, 위장하지 않고, 차단되면 멈춘다
+- 루리웹: 이용약관(2026-07-09 시행)에 크롤링 금지 조항은 없고 robots.txt 도 게시판·글을 허용한다. 다만 제13조가 서비스에서 얻은 정보를 승낙 없이 복제하거나 제3자에게 주는 것을 회원에게 금지한다
 
-- 네이버·다음 뉴스, 에펨코리아: robots.txt 가 일반 수집기를 전부 막는다. 지원하려면 사이트 정책(약관·제휴 API) 확인과 사용자 결정이 먼저 필요하다
-- DC: 이용약관 제16조와 금지 행위 13번이 사전 서면 동의 없는 크롤링을 금지한다(2026-12-20 확인). 사용자가 이를 알고 링크 1회 분석에 쓰기로 했다. 사용자가 누를 때만 읽고, robots.txt 가 막은 갤러리는 열지 않으며, 위장하지 않고, 차단되면 멈춘다
-- 루리웹: 이용약관(2026-07-09 시행)에 크롤링 금지 조항은 없고 robots.txt 도 게시판·글을 허용한다(2026-12-20 확인). 다만 제13조가 서비스에서 얻은 정보를 승낙 없이 복제하거나 제3자에게 주는 것을 회원에게 금지하므로 결과를 공개·배포하지 않는다
-- 보관 기간 (트랙 A 원문 / 트랙 B 증거). 5단계 임시값: 증거 5년(`EVIDENCE_RETENTION_DAYS=1825`), governance 모드
-- TSA 사업자 선택, 웹 공증 사용 여부. 5단계 임시값: DigiCert 공개 TSA (`TSA_URL`)
-- 각 무료 API(Groq, OpenRouter, Z.ai)의 약관과 데이터 보존·학습 정책 확인
-- 승격 임계값 T, 배치 크기의 최적값 (골드셋으로 조정)
-
-### 언젠가 할 일
-
-- local 모드 서버의 접근 제한: 허용 IP(`LOCAL_ALLOWED_IPS`, 기본 이 PC 전용) + 접근 키(`LOCAL_ACCESS_KEY`), 요청 횟수 제한. 지금은 보류.
+### 기본값
+- 증거 보관: 5년(`EVIDENCE_RETENTION_DAYS=1825`), governance 모드
+- 시점 증명: DigiCert 공개 TSA(`TSA_URL`)
+- local 모드의 분석 API 에는 로그인이 없다
