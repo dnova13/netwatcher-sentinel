@@ -17,15 +17,24 @@ os.environ["STORAGE_MODE"] = "db"
 os.environ["AUTHOR_HMAC_SECRET"] = "test-secret"
 os.environ["JWT_SECRET"] = "test-jwt-secret-0123456789abcdef0123"
 os.environ["ALLOW_SIGNUP"] = "true"
+os.environ["AUTO_COLLECT"] = "true"
 os.environ["YOUTUBE_API_KEY"] = "test-key"
 os.environ["GROQ_API_KEY"] = "test-key"
+# .env 에 실제 키가 있어도 테스트가 외부 모델을 부르지 않게 비운다 (한도를 쓰고 느려진다)
+for _name in (
+    "OPENROUTER_API_KEY", "ZAI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+    "OLLAMA_API_KEY", "OLLAMA_BASE_URL", "LOCAL_AI_MODEL", "ADMIN_PASSWORD",
+):  # fmt: skip
+    os.environ[_name] = ""
+os.environ["CLASSIFIER_CONFIG"] = str(ROOT / "config" / "classifier.yaml")
 
 from sqlalchemy import text  # noqa: E402
 
 from app.db.engine import engine  # noqa: E402
 
 TABLES = (
-    "audit_log, evidence_files, legal_candidates, "
+    "app_settings, gold_evals, gold_items, "
+    "site_profiles, audit_log, evidence_files, legal_candidates, "
     "analysis_runs, classification_runs, classification_final, review_queue, "
     "comment_authors_raw, comment_versions, comments, posts, watch_targets, sources, "
     "budget_counters, users"
@@ -106,12 +115,13 @@ def client(migrated, monkeypatch):
     """db 모드 API 테스트용. 큐 등록은 막는다 (Redis 에 실제 작업을 넣지 않음)."""
     from fastapi.testclient import TestClient
 
-    from app.api.v1.endpoints import targets
+    from app.api.v1.endpoints import manual, targets
     from app.main import create_app
 
     monkeypatch.setattr(targets, "_enqueue", lambda target_id: False)
+    monkeypatch.setattr(manual, "_enqueue", lambda post_id: False)
     asyncio.run(_truncate())
-    with TestClient(create_app()) as c:
+    with TestClient(create_app(), client=("127.0.0.1", 50000)) as c:
         yield c
     asyncio.run(engine.dispose())
 

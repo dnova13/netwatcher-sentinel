@@ -50,14 +50,18 @@ class Settings(BaseSettings):
 
     # 작성자 키 (HMAC-SHA256). 바꾸면 기존 author_key 와 연결이 끊긴다
     AUTHOR_HMAC_SECRET: str = "change-me"
-    # 작성자 원본 표기 보관 일수 (설계서 5.6)
+    # 작성자 원본 표기 보관 일수 (설계서 5.4)
     AUTHOR_RAW_TTL_DAYS: int = 30
+
+    # db 모드의 주기적인 자동 수집(autocollect/). 켜지 않으면 그 폴더를 불러오지 않는다.
+    # local 모드에서 사용자가 [분석]을 눌러 링크를 한 번 읽는 것은 이 값과 관계없이 된다
+    AUTO_COLLECT: bool = False
 
     # 수집
     YOUTUBE_API_KEY: str = ""
     YOUTUBE_DAILY_UNITS: int = 10_000
     HTTP_USER_AGENT: str = "netwatcher-sentinel/0.1 (+comment sentiment research)"
-    DEFAULT_POLL_MINUTES: int = 10
+    DEFAULT_POLL_MINUTES: int = 60
     # HTML 수집: 같은 사이트에 보내는 요청 사이 최소 간격(초).
     # robots.txt 의 Crawl-delay 가 더 길면 그것을 따른다
     HTTP_REQUEST_INTERVAL: float = 1.0
@@ -68,6 +72,17 @@ class Settings(BaseSettings):
     ZAI_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     ANTHROPIC_API_KEY: str = ""
+    # Ollama 서버. 주소를 비우면 classifier.yaml 의 값(이 PC)을 쓴다. 키는 인증을 건 서버만
+    OLLAMA_BASE_URL: str = ""
+    OLLAMA_API_KEY: str = ""
+    # 로컬 AI 로 쓸 Ollama 모델. 비우면 classifier.yaml 의 값. 관리자 페이지에서 고르면 그 값이 우선
+    LOCAL_AI_MODEL: str = ""
+
+    # 관리자 페이지(/admin) 암호. 비우면 열 수 없다. 운영(APP_ENV=prod)에서는 8자 이상
+    ADMIN_PASSWORD: str = ""
+    ADMIN_SESSION_MINUTES: int = 120
+    # 관리자 페이지를 열 수 있는 IP. 쉼표로 여러 개, 대역(192.168.0.0/24)도 된다. 기본은 이 PC 만
+    ADMIN_ALLOWED_IPS: str = "127.0.0.1,::1"
 
     # 증거 보존 (db 모드, 설계서 9장)
     #   s3         : MinIO(S3 호환)에 오브젝트 잠금(governance)으로 저장. docker compose 의 minio

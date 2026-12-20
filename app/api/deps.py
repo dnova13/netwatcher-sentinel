@@ -1,8 +1,9 @@
 """라우터에서 사용하는 공통 의존성."""
 
+from ipaddress import ip_address
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,3 +46,17 @@ def get_target_service(session: SessionDep, user: CurrentUser) -> TargetService:
 
 
 TargetServiceDep = Annotated[TargetService, Depends(get_target_service)]
+
+
+def client_ip(request: Request) -> str:
+    """요청한 IP. 프론트 서버를 거치면 uvicorn 이 X-Forwarded-For 로 실제 IP 를 채운다."""
+    host = request.client.host if request.client else ""
+    try:
+        ip = ip_address(host)
+    except ValueError:
+        return host
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return "loopback" if ip.is_loopback else str(ip)  # 127.0.0.1 과 ::1 은 같은 PC 다
+
+
+ClientIp = Annotated[str, Depends(client_ip)]
