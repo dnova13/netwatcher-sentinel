@@ -47,7 +47,7 @@ async def recapture(candidate_id: int, session: SessionDep, user: CurrentUser) -
     from workers import queues
 
     cand = await CandidateService(session, user.id).request_capture(candidate_id)
-    queued = queues.enqueue_evidence(cand.id)
+    queued = queues.try_enqueue_evidence(cand.id)
     return {"queued": queued, "evidence_status": cand.evidence_status}
 
 

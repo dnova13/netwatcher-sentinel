@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from app.core.config import settings
+from site_learner.render import guard_route
 
 
 class CaptureError(Exception):
@@ -64,6 +65,9 @@ async def capture_page(url: str, selector: str | None, platform: str | None = No
                     locale="ko-KR",
                     timezone_id="Asia/Seoul",
                 )
+                if platform == "generic":
+                    # 처음 보는 사이트: 페이지가 내부망 주소를 부르지 못하게 막는다
+                    await context.route("**/*", lambda r: guard_route(r, None, skip=set()))
                 page = await context.new_page()
                 resp = await page.goto(url, wait_until="domcontentloaded", timeout=timeout)
                 try:

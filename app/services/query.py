@@ -17,6 +17,7 @@ from app.schemas.post import (
     PostRead,
     SentimentStats,
 )
+from app.services.legal import HUMAN
 
 # 현재 버전의 최종 판정과 이어 붙인 댓글·글. 소유자 조건(t.owner_id)은 쿼리마다 붙인다
 _CURRENT = """
@@ -219,8 +220,12 @@ async def legal_flagged(
     법적 검토(legal_candidates)로 복사된 건은 거기 영구 보관된 작성자·본문·사유를 우선한다
     (작성자 원본 30일 보관 테이블이 비워져도 남는다).
     """
-    where = ["t.owner_id = :owner_id", "f.legal_flag IS NOT NULL"]
-    params: dict = {"owner_id": owner_id, "offset": offset, "limit": limit}
+    # 사용자가 직접 법적 검토로 보낸 건(judged_by)은 모델이 플래그를 붙이지 않아도 보여준다
+    where = [
+        "t.owner_id = :owner_id",
+        "(f.legal_flag IS NOT NULL OR lc.judged_by = :human)",
+    ]
+    params: dict = {"owner_id": owner_id, "offset": offset, "limit": limit, "human": HUMAN}
     if target_id:
         where.append("p.target_id = :target_id")
         params["target_id"] = target_id
@@ -229,7 +234,8 @@ async def legal_flagged(
         SELECT c.id, c.kind, c.url, c.external_id,
                COALESCE(c.body, lc.body_snapshot) AS body, c.posted_at, c.first_seen_at,
                c.deleted_at, p.id AS post_id, p.target_id, p.url AS post_url, p.title AS post_title,
-               s.platform, f.legal_flag, f.confidence, f.decided_at,
+               s.platform, COALESCE(f.legal_flag, lc.flag) AS legal_flag, f.confidence,
+               COALESCE(f.decided_at, lc.created_at) AS decided_at,
                COALESCE(lc.reason, r.result ->> 'legal_reason') AS legal_reason,
                COALESCE(lc.author_display, a.author_display) AS author_display,
                COALESCE(lc.author_platform_id, a.author_platform_id) AS author_platform_id,
@@ -248,7 +254,7 @@ async def legal_flagged(
             ORDER BY id DESC LIMIT 1
         ) r ON true
         WHERE {" AND ".join(where)}
-        ORDER BY f.decided_at DESC
+        ORDER BY COALESCE(f.decided_at, lc.created_at) DESC
         OFFSET :offset LIMIT :limit
         """),
         params,

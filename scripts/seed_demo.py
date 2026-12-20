@@ -42,7 +42,7 @@ async def reset(session) -> None:
         "SELECT c.id FROM comments c JOIN posts p ON p.id = c.post_id "
         "JOIN watch_targets t ON t.id = p.target_id WHERE t.owner_id = :uid"
     )
-    # 5단계: 고소 후보·증거 파일·감사 로그 (데모 계정 것만).
+    # 법적 검토 후보·증거 파일·감사 로그 (데모 계정 것만).
     # 잠금 저장소 파일은 governance 우회로 지운다
     cands = "SELECT id FROM legal_candidates WHERE owner_id = :uid"
     paths = (
@@ -84,6 +84,8 @@ async def reset(session) -> None:
     await session.execute(text(f"DELETE FROM posts WHERE target_id IN ({owned})"), params)
     await session.execute(text(f"DELETE FROM analysis_runs WHERE target_id IN ({owned})"), params)
     await session.execute(text("DELETE FROM watch_targets WHERE owner_id = :uid"), params)
+    for table in ("gold_evals", "gold_items", "site_profiles"):
+        await session.execute(text(f"DELETE FROM {table} WHERE owner_id = :uid"), params)
     await session.execute(text("DELETE FROM users WHERE id = :uid"), params)
     await session.commit()
 

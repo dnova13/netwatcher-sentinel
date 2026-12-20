@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from asn1crypto import tsp
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.models import (
     AuditLog,
@@ -25,6 +25,7 @@ from app.models import (
 from app.services import legal
 from app.services.classification import pending_items, save_outcomes
 from app.services.evidence import capture as cap
+from app.services.evidence import store as evidence_store
 from app.services.evidence import tsa
 from app.services.evidence.store import FilesystemStore, StoreError, set_store
 from app.services.ingest import ingest
@@ -234,6 +235,69 @@ async def test_evidence_job_partial_failed_and_robots(session, fake_evidence) ->
     assert cand.evidence_status == "skipped" and "직접 캡처" in cand.evidence_error
 
 
+async def test_evidence_storage_failure_is_failed_and_can_retry(session, fake_evidence) -> None:
+    """저장소 오류로 끝나도 '확보 중'에 멈추지 않는다. 예외는 다시 던져 RQ 가 재시도한다."""
+    from app.services.candidates import CandidateService
+    from workers import evidence
+
+    uid, post_id = await _seed(session)
+    cid = (await legal.create_candidates(session, post_id))[0]
+    await session.commit()
+
+    class SecondPutFails:
+        calls = 0
+
+        async def put(self, key, data, content_type):
+            self.calls += 1
+            if self.calls > 1:
+                raise StoreError("저장소 꺼짐")
+            return f"file://{key}"
+
+    good = evidence_store.get_store()
+    set_store(SecondPutFails())
+    with pytest.raises(StoreError):
+        await evidence._capture(cid)
+    cand = await session.get(LegalCandidate, cid)
+    await session.refresh(cand)
+    assert cand.evidence_status == "failed" and cand.evidence_error
+    # 이미 저장소에 들어간 파일의 기록은 잃지 않는다
+    assert (await session.execute(select(func.count()).select_from(EvidenceFile))).scalar() == 1
+    actions = (await session.execute(select(AuditLog.action))).scalars().all()
+    assert "evidence.capture_failed" in actions
+
+    # 저장소가 살아나면 '다시 확보'로 끝까지 간다
+    set_store(good)
+    await CandidateService(session, uid).request_capture(cid)
+    assert (await evidence._capture(cid))["status"] == "done"
+
+
+async def test_scheduler_requeues_lost_and_stuck_evidence(session, monkeypatch) -> None:
+    from workers import scheduler
+
+    _, post_id = await _seed(session)
+    a, b = await legal.create_candidates(session, post_id)
+    await session.commit()
+    assert sorted(await scheduler._pending_evidence()) == [a, b]  # 큐 등록이 누락된 대기 건
+
+    async def put(status: str, minutes: int) -> None:
+        await session.execute(
+            text(
+                "UPDATE legal_candidates SET evidence_status = :s, "
+                "updated_at = now() - make_interval(mins => :m) WHERE id = :id"
+            ),
+            {"s": status, "m": minutes, "id": b},
+        )
+        await session.commit()
+
+    await put("capturing", 1)
+    assert await scheduler._pending_evidence() == [a]  # 지금 확보 중인 건은 건드리지 않는다
+    await put("capturing", 60)
+    assert sorted(await scheduler._pending_evidence()) == [a, b]  # 워커가 죽어 멈춘 건
+    for status in ("done", "partial", "failed", "skipped"):
+        await put(status, 60)
+        assert await scheduler._pending_evidence() == [a]
+
+
 # ---- 후보 API ----------------------------------------------------------------------
 def _seed_candidate(username: str) -> int:
     from app.db.engine import engine
@@ -310,6 +374,14 @@ def test_candidate_api_review_upload_and_signed_download(client, tmp_path, monke
     assert [x["kind"] for x in detail["files"]] == ["manual_upload"]
     assert detail["reviewer_note"] == "고소 진행" and detail["author_display"] == "닉-a"
     assert client.post(f"{base}/candidates/{cid}/capture", headers=alice).status_code == 202
+
+    # 큐(Redis)가 끊겨 있어도 요청은 실패하지 않는다. 스케줄러가 나중에 다시 넣는다
+    def queue_down(cid):
+        raise ConnectionError("redis")
+
+    monkeypatch.setattr(queues, "enqueue_evidence", queue_down)
+    res = client.post(f"{base}/candidates/{cid}/capture", headers=alice)
+    assert res.status_code == 202 and res.json()["queued"] is False
     set_store(None)
 
     async def audit_actions():
@@ -325,7 +397,7 @@ def test_candidate_api_review_upload_and_signed_download(client, tmp_path, monke
 
     actions = asyncio.run(audit_actions())
     assert actions["evidence.link"] == 2 and actions["evidence.download"] == 2
-    assert actions["candidate.update"] == 1 and actions["evidence.recapture"] == 1
+    assert actions["candidate.update"] == 1 and actions["evidence.recapture"] == 2
 
 
 def _fake_ts_sync():

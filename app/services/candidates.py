@@ -11,6 +11,7 @@ from app.models import AuditLog, EvidenceFile, LegalCandidate
 from app.schemas.legal import CandidateRead, CandidateUpdate, EvidenceFileRead, FileLink
 from app.services.evidence.pipeline import preserve
 from app.services.evidence.store import get_store, sign_download
+from app.services.legal import MANUAL_EVIDENCE, is_manual
 
 # 수동 업로드 허용 형식 (확장자 → MIME)
 UPLOAD_TYPES = {
@@ -74,6 +75,8 @@ class CandidateService:
 
     async def request_capture(self, candidate_id: int) -> LegalCandidate:
         cand = await self._get(candidate_id)
+        if await is_manual(self.session, cand):
+            raise HTTPException(status.HTTP_409_CONFLICT, MANUAL_EVIDENCE)
         if cand.evidence_status == "capturing":
             raise HTTPException(status.HTTP_409_CONFLICT, "이미 캡처 중입니다.")
         cand.evidence_status, cand.evidence_error = "pending", None

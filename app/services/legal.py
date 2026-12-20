@@ -28,8 +28,13 @@ from app.models import (
 )
 from classifiers.base import Classifier, Context, Item
 from classifiers.batch import classify_items
+from collectors.registry import MANUAL
 
 REVERIFY = "reverify"
+HUMAN = "사용자"  # judged_by: 모델이 아니라 사용자가 직접 법적 검토로 보낸 건
+MANUAL_EVIDENCE = (
+    "직접 붙여넣은 글이라 서버가 그 사이트에 접속하지 않습니다. 직접 찍은 캡처를 올려 주세요."
+)
 
 
 def _flagged_in_post(post_id: int):
@@ -74,7 +79,12 @@ async def reverify_flagged(
             ClassificationRun.status == "ok",
         )
     )
-    rows = (await session.execute(_flagged_in_post(post_id).where(~already))).all()
+    rows = (
+        await session.execute(
+            # 사람이 확정한 판정은 모델이 뒤집지 않는다
+            _flagged_in_post(post_id).where(~already, ClassificationFinal.method != "human")
+        )
+    ).all()
     counts = {"kept": 0, "cleared": 0, "changed": 0, "failed": 0}
     if not rows:
         return counts
@@ -165,7 +175,7 @@ async def create_candidates(session: AsyncSession, post_id: int) -> list[int]:
             select(
                 Comment, CommentVersion.body, ClassificationFinal.legal_flag,
                 Post.url.label("post_url"), Post.title, WatchTarget.owner_id,
-                WatchTarget.id.label("target_id"), Source.platform,
+                WatchTarget.id.label("target_id"), Source.platform, Source.adapter,
                 CommentAuthorRaw.author_display, CommentAuthorRaw.author_platform_id,
             )
             .join(ClassificationFinal, and_(
@@ -212,6 +222,8 @@ async def create_candidates(session: AsyncSession, post_id: int) -> list[int]:
                     author_platform_id=row.author_platform_id,
                     post_url=row.post_url,
                     comment_url=c.url or comment_url(row.platform, row.post_url, c.external_id),
+                    evidence_status="skipped" if row.adapter == MANUAL else "pending",
+                    evidence_error=MANUAL_EVIDENCE if row.adapter == MANUAL else None,
                 )
                 .on_conflict_do_nothing(index_elements=["comment_id", "version"])
                 .returning(LegalCandidate.id)
@@ -221,6 +233,59 @@ async def create_candidates(session: AsyncSession, post_id: int) -> list[int]:
             created.append(new_id)
     await session.flush()
     return created
+
+
+async def is_manual(session: AsyncSession, cand: LegalCandidate) -> bool:
+    """직접 붙여넣은 글인지. 이 경우 서버는 robots.txt 확인을 포함해 어떤 접속도 하지 않는다."""
+    adapter = (
+        await session.execute(
+            select(Source.adapter)
+            .join(WatchTarget, WatchTarget.source_id == Source.id)
+            .where(WatchTarget.id == cand.target_id)
+        )
+    ).scalar_one_or_none()
+    return adapter == MANUAL
+
+
+async def create_manual_candidate(session: AsyncSession, comment_id: int, flag: str) -> int:
+    """사용자가 직접 고른 글을 모델 판정 없이 법적 검토로 보낸다. 이미 있으면 그 id."""
+    row = (
+        await session.execute(
+            select(
+                Comment, Post.url.label("post_url"), Post.title, WatchTarget.owner_id,
+                WatchTarget.id.label("target_id"), Source.platform,
+                CommentAuthorRaw.author_display, CommentAuthorRaw.author_platform_id,
+            )
+            .join(Post, Post.id == Comment.post_id)
+            .join(WatchTarget, WatchTarget.id == Post.target_id)
+            .join(Source, Source.id == Post.source_id)
+            .outerjoin(CommentAuthorRaw, CommentAuthorRaw.comment_id == Comment.id)
+            .where(Comment.id == comment_id)
+        )
+    ).one()  # fmt: skip
+    c: Comment = row.Comment
+    found = (
+        await session.execute(
+            select(LegalCandidate).where(
+                LegalCandidate.comment_id == c.id, LegalCandidate.version == c.current_version
+            )
+        )
+    ).scalar_one_or_none()
+    if found is not None:
+        return found.id
+    cand = LegalCandidate(
+        owner_id=row.owner_id, target_id=row.target_id, comment_id=c.id,
+        version=c.current_version, kind=c.kind, platform=row.platform, post_title=row.title,
+        posted_at=c.posted_at, collected_at=c.first_seen_at or datetime.now(UTC),
+        judged_by=HUMAN, flag=flag, reason=None, body_snapshot=c.body or "",
+        body_hash=hashlib.sha256((c.body or "").encode("utf-8")).hexdigest(),
+        author_display=row.author_display, author_platform_id=row.author_platform_id,
+        post_url=row.post_url, comment_url=c.url,
+        evidence_status="skipped", evidence_error=MANUAL_EVIDENCE,
+    )  # fmt: skip
+    session.add(cand)
+    await session.flush()
+    return cand.id
 
 
 def comment_url(platform: str, post_url: str | None, external_id: str) -> str | None:
