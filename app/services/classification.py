@@ -59,6 +59,39 @@ async def post_context(session: AsyncSession, post_id: int) -> Context:
     return Context(platform=row.platform, text=row.context or "")
 
 
+def add_run(
+    session: AsyncSession,
+    o: Outcome,
+    provider: str,
+    model: str,
+    prompt_version: str,
+    mode: str,
+    seen: set,
+) -> None:
+    """판정 이력 1행. 토큰·지연 시간은 배치 단위 값이므로 같은 batch_id 의 첫 행에만 기록한다."""
+    first = o.batch_id not in seen
+    seen.add(o.batch_id)
+    session.add(
+        ClassificationRun(
+            comment_id=o.key[0],
+            version=o.key[1],
+            provider=o.usage.provider or provider,
+            model=o.usage.model or model,
+            model_version=o.usage.model_version,
+            prompt_version=prompt_version,
+            mode=mode,
+            batch_id=o.batch_id,
+            status=o.status,
+            result=o.result.model_dump(mode="json") if o.result else None,
+            error=o.error,
+            input_tokens=o.usage.input_tokens if first else None,
+            output_tokens=o.usage.output_tokens if first else None,
+            cost_usd=o.usage.cost_usd if first else None,
+            latency_ms=o.usage.latency_ms if first else None,
+        )
+    )
+
+
 async def save_outcomes(
     session: AsyncSession,
     outcomes: list[Outcome],
@@ -70,29 +103,8 @@ async def save_outcomes(
     counts = {"ok": 0, "blocked": 0, "error": 0, "review": 0}
     usage_recorded: set = set()
     for o in outcomes:
-        # 토큰·지연 시간은 배치 단위 값이므로 같은 batch_id 의 첫 행에만 기록한다
-        first = o.batch_id not in usage_recorded
-        usage_recorded.add(o.batch_id)
         cid, ver = o.key
-        session.add(
-            ClassificationRun(
-                comment_id=cid,
-                version=ver,
-                provider=o.usage.provider or provider,
-                model=o.usage.model or model,
-                model_version=o.usage.model_version,
-                prompt_version=prompt_version,
-                mode=mode,
-                batch_id=o.batch_id,
-                status=o.status,
-                result=o.result.model_dump(mode="json") if o.result else None,
-                error=o.error,
-                input_tokens=o.usage.input_tokens if first else None,
-                output_tokens=o.usage.output_tokens if first else None,
-                cost_usd=o.usage.cost_usd if first else None,
-                latency_ms=o.usage.latency_ms if first else None,
-            )
-        )
+        add_run(session, o, provider, model, prompt_version, mode, usage_recorded)
         counts[o.status] += 1
         if o.status != "ok" or o.result is None:
             continue
@@ -113,7 +125,7 @@ async def save_outcomes(
             )
             .on_conflict_do_nothing(index_elements=["comment_id", "version"])
         )
-        # 1단계에는 parallel 승격이 없으므로 승격 조건에 걸린 건은 사람 검토 큐로 보낸다
+        # 먼저 사람 검토 큐에 넣어 두고, 다른 모델과 합의되면 services/consensus.py 가 닫는다
         reason = (
             "legal" if r.legal_flag else ("low_conf" if r.confidence < LOW_CONFIDENCE else None)
         )
