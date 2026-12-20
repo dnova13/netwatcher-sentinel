@@ -7,6 +7,7 @@ YouTube 는 respx 로, LLM 은 가짜 분류기로 대체한다.
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 import respx
 from sqlalchemy import func, select
 
@@ -14,11 +15,12 @@ from app.models import ClassificationFinal, LegalCandidate, ReviewQueue, WatchTa
 from app.schemas.target import TargetCreate
 from app.services import budget, query
 from app.services.target import TargetService
+from autocollect import collect, jobs, policy
 from classifiers.base import CallResult, ClassifierError, Result, Usage
 from collectors.youtube import API_BASE
 from tests.conftest import make_user
 from workers import classify as classify_job
-from workers import collect, queues
+from workers import queues
 
 VID = "dQw4w9WgXcQ"
 
@@ -177,13 +179,69 @@ async def test_collect_failure_and_quota_are_recorded(session, monkeypatch) -> N
     assert target.next_poll_at >= budget.next_reset(budget.YOUTUBE_UNITS) - timedelta(minutes=1)
 
 
+async def test_queue_failure_does_not_fail_classification(session, monkeypatch) -> None:
+    """증거 작업을 큐에 못 넣어도 분류는 끝나고, 나머지 후보도 등록을 시도한다."""
+    import uuid
+
+    from app.services.classification import pending_items, save_outcomes
+    from app.services.ingest import ingest
+    from classifiers.batch import Outcome
+    from collectors.base import CommentRaw, FetchResult, PostRaw
+    from tests.conftest import make_target
+
+    user = await make_user(session)
+    target, src = await make_target(session, user.id)
+    post = PostRaw(external_id=VID, url=f"https://www.youtube.com/watch?v={VID}", title="t")
+    raws = [CommentRaw(external_id=c, body=f"꺼져 {c}") for c in ("a", "b")]
+    st = await ingest(session, src, FetchResult(post=post, comments=raws), target.id)
+    flagged = Result(idx=0, polarity="부정", intensity=3, legal_flag="모욕", confidence=0.9)
+    items = await pending_items(session, st.post_id)
+    outcomes = [Outcome(i.key, "ok", flagged, uuid.uuid4(), Usage()) for i in items]
+    await save_outcomes(session, outcomes, "groq", "m", "v3")
+    await session.commit()
+
+    tried: list[int] = []
+
+    def queue_down(cid: int) -> bool:
+        tried.append(cid)
+        raise ConnectionError("redis")
+
+    monkeypatch.setattr(queues, "enqueue_evidence", queue_down)
+    monkeypatch.setattr(classify_job.factory, "build_chain", lambda cfg, s: KeywordClassifier())
+    monkeypatch.setattr(classify_job.factory, "build_reverify", lambda cfg: None)
+    totals = await classify_job._classify(st.post_id)
+    assert totals["candidates"] == 2 and len(tried) == 2
+
+
 def test_next_interval_policy() -> None:
     now = datetime.now(UTC)
-    base = timedelta(minutes=10)
-    assert collect.next_interval(base, now - timedelta(hours=5), now) == base
-    assert collect.next_interval(base, now - timedelta(days=5), now) == timedelta(hours=1)
-    assert collect.next_interval(base, now - timedelta(days=20), now) == timedelta(hours=6)
-    assert collect.next_interval(base, now - timedelta(days=90), now) is None  # 감시 중단
+    base, hour = timedelta(minutes=10), timedelta(hours=1)
+    assert policy.next_interval(base, now - timedelta(hours=5), now) == hour  # 최소 1시간
+    assert policy.next_interval(base, None, now) == hour  # 게시판은 작성일이 없다
+    assert policy.next_interval(timedelta(hours=3), None, now) == timedelta(hours=3)
+    assert policy.next_interval(base, now - timedelta(days=20), now) == timedelta(hours=6)
+    assert policy.next_interval(base, now - timedelta(days=90), now) is None  # 감시 중단
+
+
+async def test_dc_is_never_collected_automatically(session) -> None:
+    from app.services.ingest import get_or_create_source
+    from app.services.target import UnsupportedSiteError
+
+    user = await make_user(session)
+    url = "https://gall.dcinside.com/board/lists/?id=testgall"
+    with pytest.raises(UnsupportedSiteError, match="자동으로 수집하지 않습니다"):
+        await TargetService(session, user.id).create(TargetCreate(url=url))
+    # 규칙이 생기기 전에 등록해 둔 대상도 접속하지 않고 감시를 끈다
+    source = await get_or_create_source(session, "dcinside", "dc", None)
+    target = WatchTarget(
+        owner_id=user.id, created_by=user.id, source_id=source.id, kind="board",
+        url=url, normalized_url=url,
+    )  # fmt: skip
+    session.add(target)
+    await session.commit()
+    assert await collect._collect(target.id) == {"skipped": "manual_only"}
+    await session.refresh(target)
+    assert target.active is False and "DC" in target.last_error
 
 
 async def test_inactive_target_is_skipped(session) -> None:
@@ -200,7 +258,7 @@ async def test_inactive_target_is_skipped(session) -> None:
 def test_job_ids_are_valid_for_rq() -> None:
     from rq.job import validate_job_id
 
-    validate_job_id(queues.collect_job_id(12))
+    validate_job_id(jobs.collect_job_id(12))
     validate_job_id(queues.classify_job_id(34))
 
 
@@ -217,8 +275,8 @@ def test_enqueue_once_skips_duplicates(monkeypatch) -> None:
     monkeypatch.setattr(queues, "queue", lambda name: q)
     job_id = "collect-test-dup"
     try:
-        assert queues.enqueue_once("test-only", "workers.collect.collect_target", job_id, 1)
-        assert not queues.enqueue_once("test-only", "workers.collect.collect_target", job_id, 1)
+        assert queues.enqueue_once("test-only", "autocollect.collect.collect_target", job_id, 1)
+        assert not queues.enqueue_once("test-only", "autocollect.collect.collect_target", job_id, 1)
     finally:
         q.empty()
 
@@ -282,3 +340,28 @@ async def test_board_target_collects_posts_and_handles_block_and_robots(
     assert "robots.txt" in res["error"]
     await session.refresh(target)
     assert target.active is False
+
+
+async def test_classify_saves_before_time_limit(session, monkeypatch) -> None:
+    """시간이 다 되면 그때까지의 결과를 저장하고 끝낸다. 남은 건은 다음 작업에서 이어간다."""
+    from types import SimpleNamespace
+
+    from app.services.classification import pending_items
+    from app.services.ingest import ingest
+    from collectors.base import CommentRaw, FetchResult, PostRaw
+    from tests.conftest import make_target
+
+    user = await make_user(session)
+    target, src = await make_target(session, user.id)
+    raws = [CommentRaw(external_id=str(i), body=f"글 {i}") for i in range(120)]
+    post = PostRaw(external_id=VID, url=f"https://www.youtube.com/watch?v={VID}", title="t")
+    st = await ingest(session, src, FetchResult(post=post, comments=raws), target.id)
+    await session.commit()
+
+    clock = iter([0, 0, 200, 9999, 9999, 9999])
+    monkeypatch.setattr(classify_job, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    monkeypatch.setattr(classify_job.factory, "build_chain", lambda cfg, s: KeywordClassifier())
+    monkeypatch.setattr(classify_job.factory, "build_parallel", lambda cfg: [])
+    monkeypatch.setattr(classify_job.factory, "build_reverify", lambda cfg: None)
+    assert (await classify_job._classify(st.post_id))["ok"] == 100
+    assert len(await pending_items(session, st.post_id)) == 20

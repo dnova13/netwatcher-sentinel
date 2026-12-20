@@ -3,8 +3,11 @@
 from fastapi import APIRouter, Query, status
 
 from app.api.deps import TargetServiceDep
+from app.core.config import settings
+from app.core.exceptions import ConflictError
 from app.models import Source, WatchTarget
 from app.schemas.target import TargetCreate, TargetCreated, TargetRead, TargetUpdate
+from collectors.registry import AUTO_COLLECT_OFF, MANUAL
 from workers.runtime import log
 
 router = APIRouter()
@@ -22,7 +25,7 @@ def _read(target: WatchTarget, source: Source) -> TargetRead:
 def _enqueue(target_id: int) -> bool:
     """큐 등록 실패(Redis 중단 등)는 요청 실패로 보지 않는다. 스케줄러가 1분 안에 다시 넣는다."""
     try:
-        from workers.queues import enqueue_collect
+        from autocollect.jobs import enqueue_collect
 
         return enqueue_collect(target_id)
     except Exception as e:  # noqa: BLE001
@@ -61,5 +64,9 @@ async def update_target(
 @router.post("/{target_id}/poll", status_code=status.HTTP_202_ACCEPTED)
 async def poll_now(target_id: int, service: TargetServiceDep) -> dict[str, bool]:
     """다음 주기를 기다리지 않고 바로 수집한다."""
-    await service.get(target_id)
+    _, source = await service.get(target_id)
+    if source.adapter == MANUAL:
+        raise ConflictError("직접 붙여넣은 글은 자동으로 수집하지 않습니다.")
+    if not settings.AUTO_COLLECT:
+        raise ConflictError(AUTO_COLLECT_OFF)
     return {"queued": _enqueue(target_id)}

@@ -1,4 +1,4 @@
-"""수집 결과 저장 (설계서 5.6).
+"""수집 결과 저장 (설계서 5.4).
 
 - 게시글·댓글 업서트: (source_id, external_id), (post_id, external_id) 기준
 - 본문 해시가 바뀌면 comment_versions 에 새 버전을 추가하고 current_version 을 올린다
@@ -31,13 +31,17 @@ class IngestStats:
 
 
 async def get_or_create_source(
-    session: AsyncSession, adapter_name: str, platform: str, domain: str | None = None
+    session: AsyncSession,
+    adapter_name: str,
+    platform: str,
+    domain: str | None = None,
+    name: str | None = None,
 ) -> Source:
-    src = (
-        await session.execute(select(Source).where(Source.name == adapter_name))
-    ).scalar_one_or_none()
+    """name 은 출처 구분용. 어댑터 하나를 여러 사이트가 같이 쓰면 따로 준다 (generic:도메인)."""
+    name = name or adapter_name
+    src = (await session.execute(select(Source).where(Source.name == name))).scalar_one_or_none()
     if src is None:
-        src = Source(platform=platform, name=adapter_name, adapter=adapter_name, domain=domain)
+        src = Source(platform=platform, name=name, adapter=adapter_name, domain=domain)
         session.add(src)
         await session.flush()
     return src

@@ -8,6 +8,7 @@ from rq.exceptions import NoSuchJobError
 from rq.job import Job
 
 from app.core.config import settings
+from workers.runtime import log
 
 COLLECT = "collect"
 CLASSIFY = "classify"
@@ -33,7 +34,9 @@ def _is_active(job_id: str) -> bool:
     return job.get_status(refresh=False) in _ACTIVE
 
 
-def enqueue_once(queue_name: str, func: str, job_id: str, *args, **kwargs) -> bool:
+def enqueue_once(
+    queue_name: str, func: str, job_id: str, *args, job_timeout: int = 600, **kwargs
+) -> bool:
     """같은 job_id 작업이 대기·실행 중이면 다시 넣지 않는다. 넣었으면 True."""
     if _is_active(job_id):
         return False
@@ -42,7 +45,7 @@ def enqueue_once(queue_name: str, func: str, job_id: str, *args, **kwargs) -> bo
         *args,
         job_id=job_id,
         retry=Retry(max=3, interval=[10, 60, 300]),
-        job_timeout=600,
+        job_timeout=job_timeout,
         result_ttl=3600,
         failure_ttl=7 * 24 * 3600,
         **kwargs,
@@ -51,23 +54,31 @@ def enqueue_once(queue_name: str, func: str, job_id: str, *args, **kwargs) -> bo
 
 
 # RQ 작업 ID 에는 영문·숫자·_·- 만 쓸 수 있다 (':' 불가)
-def collect_job_id(target_id: int) -> str:
-    return f"collect-{target_id}"
-
-
 def classify_job_id(post_id: int) -> str:
     return f"classify-{post_id}"
 
 
-def enqueue_collect(target_id: int) -> bool:
+def enqueue_classify(post_id: int) -> bool:
+    # 6분이 지나면 스스로 끝내지만, 예비 모델로 넘어가는 중이면 마지막 묶음이 오래 걸릴 수 있다
     return enqueue_once(
-        COLLECT, "workers.collect.collect_target", collect_job_id(target_id), target_id
+        CLASSIFY,
+        "workers.classify.classify_post",
+        classify_job_id(post_id),
+        post_id,
+        job_timeout=1200,
     )
 
 
-def enqueue_classify(post_id: int) -> bool:
+def enqueue_site_learn(profile_id: int) -> bool:
     return enqueue_once(
-        CLASSIFY, "workers.classify.classify_post", classify_job_id(post_id), post_id
+        COLLECT, "workers.site_learn.learn_site", f"site-learn-{profile_id}", profile_id
+    )
+
+
+def enqueue_eval(eval_id: int) -> bool:
+    # 정답 세트 전체를 한 번에 채점하므로 느린 모델을 생각해 길게 준다
+    return enqueue_once(
+        CLASSIFY, "workers.evaluate.run_eval", f"eval-{eval_id}", eval_id, job_timeout=2 * 3600
     )
 
 
@@ -79,3 +90,12 @@ def enqueue_evidence(candidate_id: int) -> bool:
     return enqueue_once(
         EVIDENCE, "workers.evidence.capture_candidate", evidence_job_id(candidate_id), candidate_id
     )
+
+
+def try_enqueue_evidence(candidate_id: int) -> bool:
+    """큐 등록 실패(Redis 중단 등)를 오류로 보지 않는다. 스케줄러가 대기 건을 다시 넣는다."""
+    try:
+        return enqueue_evidence(candidate_id)
+    except Exception as e:  # noqa: BLE001
+        log.warning("evidence.enqueue_failed", candidate_id=candidate_id, error=type(e).__name__)
+        return False

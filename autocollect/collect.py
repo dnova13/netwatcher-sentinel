@@ -1,4 +1,4 @@
-"""수집 작업: 감시 대상 1개를 수집하고 저장한 뒤 분류 작업을 넣는다."""
+"""자동 수집 작업: 감시 대상 1개를 수집하고 저장한 뒤 분류 작업을 넣는다."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -9,29 +9,19 @@ from app.db.session import AsyncSessionLocal
 from app.models import AnalysisRun, Source, WatchTarget
 from app.services import budget
 from app.services.ingest import ingest
+from app.services.site import BROKEN_AFTER, verified_profile
+from autocollect.policy import clamp, next_interval, refusal
 from collectors import registry
 from collectors.base import CollectorError, QuotaExceededError
+from collectors.generic import EmptyResultError, ExtractRules, GenericAdapter
 from collectors.http import BlockedError, RobotsDisallowedError
 from workers.runtime import log, run_async
 
 BLOCKED_RETRY = timedelta(hours=6)
+SITE_CHANGED = "사이트 구조가 바뀐 것 같습니다. 같은 링크를 다시 분석해 주세요."
 
 # 한 번 수집에 쓸 것으로 예상하는 최소 쿼터. 이보다 적게 남으면 다음 날로 미룬다
 YOUTUBE_RESERVE_UNITS = 20
-
-
-def next_interval(base: timedelta, posted_at: datetime | None, now: datetime) -> timedelta | None:
-    """최근 게시글은 짧게, 오래된 것은 길게, 아주 오래되면 감시 중단(None) (설계서 5.6)."""
-    if posted_at is None:
-        return base
-    age = now - posted_at
-    if age > timedelta(days=60):
-        return None
-    if age > timedelta(days=14):
-        return max(base, timedelta(hours=6))
-    if age > timedelta(days=3):
-        return max(base, timedelta(hours=1))
-    return base
 
 
 def _finish(run: AnalysisRun, status: str, error: str | None = None, **counts) -> None:
@@ -43,6 +33,8 @@ def _finish(run: AnalysisRun, status: str, error: str | None = None, **counts) -
 
 
 async def _collect(target_id: int) -> dict:
+    if not settings.AUTO_COLLECT:
+        return {"skipped": "auto_collect_off"}
     now = datetime.now(UTC)
     async with AsyncSessionLocal() as session:
         target = await session.get(WatchTarget, target_id)
@@ -51,7 +43,24 @@ async def _collect(target_id: int) -> dict:
         source = (
             await session.execute(select(Source).where(Source.id == target.source_id))
         ).scalar_one()
-        adapter = registry.by_name(source.adapter)
+        if source.adapter == registry.MANUAL:
+            return {"skipped": "manual"}  # 직접 붙여넣은 글: 서버가 접속하지 않는다
+        profile = None
+        if source.adapter == registry.GENERIC:
+            profile = await verified_profile(session, target.owner_id, source.domain or "")
+            if profile is None:
+                target.active = False
+                target.last_error = SITE_CHANGED
+                await session.commit()
+                return {"skipped": "no_profile"}
+            adapter = GenericAdapter(ExtractRules.model_validate(profile.rules))
+        else:
+            adapter = registry.by_name(source.adapter)
+        if reason := refusal(adapter.platform):
+            target.active = False
+            target.last_error = reason
+            await session.commit()
+            return {"skipped": "manual_only"}
         run = AnalysisRun(target_id=target.id, status="running")
         session.add(run)
 
@@ -82,6 +91,13 @@ async def _collect(target_id: int) -> dict:
                 await budget.add(session, budget.YOUTUBE_UNITS, getattr(adapter, "last_units", 0))
             target.last_polled_at = now
             target.last_error = str(e)
+            if profile is not None and isinstance(e, EmptyResultError):
+                profile.empty_count += 1
+                if profile.empty_count >= BROKEN_AFTER:
+                    profile.status = "broken"
+                    target.active = False
+                    target.last_error = SITE_CHANGED
+                    log.warning("site_profile.broken", domain=profile.domain)
             if isinstance(e, RobotsDisallowedError):
                 # 사이트가 수집을 허락하지 않는 주소: 다시 시도해도 같으므로 감시를 끈다
                 target.active = False
@@ -89,7 +105,7 @@ async def _collect(target_id: int) -> dict:
                 # 차단은 우회하지 않는다. 한참 뒤에 한 번 다시 확인한다
                 target.next_poll_at = now + BLOCKED_RETRY
             else:
-                target.next_poll_at = now + target.poll_interval
+                target.next_poll_at = now + clamp(target.poll_interval)
             _finish(run, "error", str(e))
             await session.commit()
             log.warning("collect.failed", target_id=target_id, error=str(e))
@@ -97,6 +113,8 @@ async def _collect(target_id: int) -> dict:
 
         if adapter.platform == "youtube":
             await budget.add(session, budget.YOUTUBE_UNITS, result.cost_units)
+        if profile is not None:
+            profile.empty_count = 0
         stats = await ingest(session, source, result, target_id=target.id)
 
         interval = next_interval(target.poll_interval, result.post.posted_at, now)
