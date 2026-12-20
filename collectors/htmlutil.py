@@ -62,3 +62,68 @@ def parse_kst(value: str, now: datetime | None = None) -> datetime | None:
         d = now.replace(hour=int(m[1]), minute=int(m[2]), second=int(m[3] or 0), microsecond=0)
         return d - timedelta(days=1) if d > now + timedelta(minutes=5) else d
     return None
+
+
+_AGO = re.compile(r"(\d+)\s*(초|분|시간|일|주|개월|달|년)\s*전")
+_AGO_EN = re.compile(r"\b(\d+|an?)\s+(second|minute|hour|day|week|month|year)s?\s+ago\b", re.I)
+_EN_UNIT = {"second": "초", "minute": "분", "hour": "시간", "day": "일", "week": "주",
+            "month": "개월", "year": "년"}  # fmt: skip
+_AGO_UNIT = {
+    "초": timedelta(seconds=1),
+    "분": timedelta(minutes=1),
+    "시간": timedelta(hours=1),
+    "일": timedelta(days=1),
+    "주": timedelta(weeks=1),
+    "개월": timedelta(days=30),
+    "달": timedelta(days=30),
+    "년": timedelta(days=365),
+}
+_KOREAN = re.compile(
+    r"(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일(?:\s*(오전|오후)?\s*(\d{1,2})(?::|시\s*)(\d{1,2})?)?"
+)
+_AMPM = re.compile(r"(\d{2,4}[-./]\s*\d{1,2}[-./]\s*\d{1,2})\.?\s*(오전|오후)\s*(\d{1,2}):(\d{2})")
+
+
+def _hour(ampm: str | None, hour: int) -> int:
+    if ampm == "오후" and hour < 12:
+        return hour + 12
+    return 0 if ampm == "오전" and hour == 12 else hour
+
+
+def parse_loose(value: str, now: datetime | None = None) -> datetime | None:
+    """처음 보는 사이트의 시간 표기: parse_kst + ISO, '3시간 전', '12월 19일 오후 3:20'."""
+    v = _WS.sub(" ", value).strip()
+    if not v or len(v) > 60:
+        return None
+    now = now or now_kst()
+    try:
+        if found := parse_kst(v, now):
+            return found
+        if v in ("방금", "방금 전", "조금 전"):
+            return now
+        if m := _AGO.search(v):
+            return now - int(m[1]) * _AGO_UNIT[m[2]]
+        if m := _AGO_EN.search(v):
+            n = int(m[1]) if m[1].isdigit() else 1
+            return now - n * _AGO_UNIT[_EN_UNIT[m[2].lower()]]
+        if m := re.match(r"\d{4}-\d{2}-\d{2}T\S+", v):
+            d = datetime.fromisoformat(m[0].replace("Z", "+00:00"))
+            return d if d.tzinfo else d.replace(tzinfo=KST)
+        if m := _AMPM.search(v):
+            day = parse_kst(m[1].replace(" ", ""), now)
+            return day and day.replace(hour=_hour(m[2], int(m[3])), minute=int(m[4]))
+        if m := _KOREAN.search(v):
+            d = datetime(
+                int(m[1] or now.year), int(m[2]), int(m[3]),
+                _hour(m[4], int(m[5] or 0)), int(m[6] or 0), tzinfo=KST,
+            )  # fmt: skip
+            return d.replace(year=d.year - 1) if not m[1] and d > now + timedelta(days=1) else d
+        # '2026.12.19. 15:20', '작성 2026-12-19 15:20' 처럼 앞뒤에 글자가 붙은 경우
+        m = re.search(
+            r"(\d{2,4})[-./]\s?(\d{1,2})[-./]\s?(\d{1,2})\.?(?:\s+(\d{1,2}:\d{2}(?::\d{2})?))?", v
+        )
+        if m:
+            return parse_kst(f"{m[1]}-{m[2]}-{m[3]} {m[4] or ''}".strip(), now)
+    except (ValueError, OverflowError):
+        pass  # 13월 같은 값은 시간이 아니다
+    return None

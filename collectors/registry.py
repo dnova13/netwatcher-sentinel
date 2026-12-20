@@ -1,12 +1,12 @@
 """URL → 어댑터 판별 (설계서 5.2).
 
-현재: YouTube(공식 API), 루리웹(게시판·글 댓글), DC인사이드(게시판 글).
+현재: YouTube(공식 API), 루리웹(게시판·글 댓글), DC인사이드(게시판 글·글 댓글).
 네이버·다음 뉴스, 에펨코리아는 robots.txt 가 자동 수집을 막고 있어 넣지 않았다 (설계서 5.3).
 """
 
 from urllib.parse import urlparse
 
-from collectors.base import Adapter
+from collectors.base import Adapter, FailReason
 from collectors.dcinside import DCInsideAdapter
 from collectors.ruliweb import RuliwebAdapter
 from collectors.youtube import YouTubeAdapter
@@ -25,8 +25,46 @@ ROBOTS_BLOCKED = {
 }
 
 
+MANUAL = "manual"  # 직접 붙여넣기. 수집 어댑터가 없고 서버가 접속하지 않는다
+GENERIC = "generic"  # 사용자가 확인한 규칙으로 읽는 사이트 (collectors/generic.py)
+KNOWN_DOMAINS = ("youtube.com", "youtu.be", "ruliweb.com", "dcinside.com", "fmkorea.com")
+
+
+AUTO_COLLECT_OFF = "자동 수집을 꺼 두었습니다. 댓글을 복사해 붙여넣어 주세요."
+
+# 붙여넣은 링크가 어느 사이트인지 (표시용. 접속하지 않는다)
+_PLATFORMS = {
+    "fmkorea.com": "fmkorea",
+    "naver.com": "naver",
+    "daum.net": "daum",
+    "dcinside.com": "dc",
+    "ruliweb.com": "ruliweb",
+    "youtube.com": "youtube",
+    "youtu.be": "youtube",
+}
+
+
+def platform_of(url: str) -> str:
+    host = (urlparse(url).hostname or "").lower()
+    for domain, name in _PLATFORMS.items():
+        if host == domain or host.endswith(f".{domain}"):
+            return name
+    return MANUAL
+
+
 class UnsupportedSiteError(ValueError):
-    pass
+    reason: FailReason = "unsupported_page"
+
+    def __init__(self, message: str, reason: FailReason | None = None) -> None:
+        super().__init__(message)
+        if reason is not None:
+            self.reason = reason
+
+
+class UnknownSiteError(UnsupportedSiteError):
+    """전용 어댑터도 막는 이유도 없는 처음 보는 사이트. 자동 분석을 해 볼 수 있다."""
+
+    reason = "unknown_site"
 
 
 def default_adapters() -> list[Adapter]:
@@ -59,10 +97,19 @@ def resolve(url: str) -> Adapter:
     host = (urlparse(url if "://" in url else f"https://{url}").hostname or "").lower()
     if host in ROBOTS_BLOCKED:
         raise UnsupportedSiteError(
-            f"{ROBOTS_BLOCKED[host]}는 robots.txt 에서 자동 수집을 막고 있어 지원하지 않습니다."
+            f"{ROBOTS_BLOCKED[host]}는 robots.txt(프로그램 접속 규칙)에서 "
+            "사이트 전체의 자동 접속을 금지합니다. 그래서 이 프로그램은 접속하지 않습니다.",
+            "robots_site",
         )
-    raise UnsupportedSiteError(
-        "아직 지원하지 않는 사이트입니다. (현재 유튜브 영상, 루리웹 게시판·글, DC 갤러리 목록 지원)"
+    if any(host == d or host.endswith(f".{d}") for d in KNOWN_DOMAINS):
+        # 전용 어댑터가 있거나 막힌 사이트의 다른 주소. 자동 분석으로 우회하지 않는다
+        raise UnsupportedSiteError(
+            "이 주소는 링크로 읽을 수 없는 종류입니다. "
+            "(유튜브는 영상, 루리웹·DC 는 게시판과 글만 읽습니다)"
+        )
+    raise UnknownSiteError(
+        "사이트가 막은 것이 아니라, 이 사이트를 읽는 방법을 아직 만들지 않았습니다. "
+        "(지금은 유튜브 영상, 루리웹·DC 게시판과 글을 링크로 읽습니다)"
     )
 
 

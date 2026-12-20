@@ -111,8 +111,11 @@ class YouTubeAdapter:
             if reason in {"quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"}:
                 raise QuotaExceededError(f"YouTube 쿼터 소진 ({reason})")
             if reason == "commentsDisabled":
-                raise CollectorError("이 영상은 댓글이 비활성화되어 있습니다.")
-            raise CollectorError(f"YouTube API 오류 {res.status_code} {reason}".strip())
+                raise CollectorError("이 영상은 댓글이 비활성화되어 있습니다.", "comments_off")
+            raise CollectorError(
+                f"YouTube API 오류 {res.status_code} {reason}".strip(),
+                "not_found" if res.status_code == 404 else "api_key",
+            )
         return res.json()
 
     async def fetch(
@@ -121,7 +124,7 @@ class YouTubeAdapter:
         """최신순으로 댓글(답글 포함)을 최대 limit 개 가져온다 (설계서 v3 1.3)."""
         limit = limit or settings.MAX_ITEMS_PER_ANALYSIS
         if not self.api_key:
-            raise CollectorError("YOUTUBE_API_KEY 가 설정되지 않았습니다.")
+            raise CollectorError("YOUTUBE_API_KEY 가 설정되지 않았습니다.", "api_key")
         video_id = self.external_id(url)
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(
@@ -133,7 +136,7 @@ class YouTubeAdapter:
             units += 1
             items = data.get("items", [])
             if not items:
-                raise CollectorError("영상을 찾을 수 없습니다 (삭제 또는 비공개).")
+                raise CollectorError("영상을 찾을 수 없습니다 (삭제 또는 비공개).", "not_found")
             sn = items[0]["snippet"]
             post = PostRaw(
                 external_id=video_id,

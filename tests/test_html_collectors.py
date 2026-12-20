@@ -12,7 +12,7 @@ import respx
 
 from collectors import registry
 from collectors.base import CollectorError
-from collectors.dcinside import DCInsideAdapter
+from collectors.dcinside import DCInsideAdapter, _comment_time
 from collectors.htmlutil import KST, parse_kst
 from collectors.http import BlockedError, PoliteClient, RobotsDisallowedError
 from collectors.robots import RobotsRules
@@ -105,11 +105,38 @@ async def test_polite_client_respects_robots_interval_and_blocks() -> None:
 
 
 @respx.mock
-async def test_robots_server_error_means_disallow_all() -> None:
+async def test_robots_server_error_stops_but_is_not_called_a_ban() -> None:
     respx.get("https://down.test/robots.txt").mock(return_value=httpx.Response(503))
     http, _ = polite()
-    with pytest.raises(RobotsDisallowedError):
+    page = respx.get("https://down.test/page")
+    with pytest.raises(CollectorError, match="읽지 못해") as e:
         await http.get("https://down.test/page")
+    assert e.value.reason == "network" and not isinstance(e.value, RobotsDisallowedError)
+    assert not page.called and await http.allowed("https://down.test/page") is False
+
+
+@respx.mock
+async def test_failure_reasons_and_missing_board_rows() -> None:
+    allow_all("gall.dcinside.com")
+    allow_all("bbs.ruliweb.com")
+    board = respx.get("https://gall.dcinside.com/board/lists/")
+    http, _ = polite(0)
+    cases = [
+        (httpx.Response(403), "blocked"),
+        (httpx.Response(404), "not_found"),
+        (httpx.Response(500), "site_error"),
+        (httpx.Response(200, text="<p>보안문자를 입력하세요</p>"), "captcha"),
+        (httpx.Response(200, text="<p>새 화면</p>"), "layout"),
+    ]
+    for response, reason in cases:
+        board.mock(return_value=response)
+        with pytest.raises(CollectorError) as e:
+            await DCInsideAdapter(http).fetch(DC)
+        assert e.value.reason == reason
+    respx.get(RULI).mock(return_value=httpx.Response(200, text="<p>새 화면</p>"))
+    with pytest.raises(CollectorError) as e:
+        await RuliwebAdapter(http).fetch(RULI)
+    assert e.value.reason == "layout"
 
 
 def test_parse_kst_formats() -> None:
@@ -135,12 +162,13 @@ def test_registry_routes_and_explains_unsupported() -> None:
         a.normalize_url("https://m.ruliweb.com/community/board/300143/read/77?x=1")
         == f"{RULI}/read/77"
     )
-    d = registry.resolve("https://gall.dcinside.com/mgallery/board/lists/?id=abc&page=3")
-    assert d.normalize_url("https://gall.dcinside.com/mgallery/board/lists/?id=abc&page=3") == (
-        "https://gall.dcinside.com/mgallery/board/lists/?id=abc"
+    dc = "https://gall.dcinside.com"
+    d = registry.resolve(f"{dc}/mgallery/board/lists/?id=abc&page=3")
+    assert d.normalize_url(f"{dc}/mgallery/board/lists/?id=abc&page=3") == (
+        f"{dc}/mgallery/board/lists/?id=abc"
     )
-    with pytest.raises(registry.UnsupportedSiteError, match="DC 글의 댓글은 지원하지 않습니다"):
-        registry.resolve("https://gall.dcinside.com/board/view/?id=abc&no=1")
+    assert registry.link_kind(d, f"{dc}/board/lists/?id=abc") == "board"
+    assert registry.link_kind(d, f"{dc}/board/view/?id=abc&no=1") == "post"
     for url, name in [
         ("https://n.news.naver.com/article/469/0000972396", "네이버 뉴스"),
         ("https://v.daum.net/v/20261219090212609", "다음 뉴스"),
@@ -310,8 +338,79 @@ async def test_dc_gallery_blocked_by_robots_is_not_requested() -> None:
     assert not lists.called
 
 
-async def test_dc_view_link_is_rejected_without_request() -> None:
-    with pytest.raises(CollectorError, match="DC 글의 댓글은 지원하지 않습니다"):
-        await DCInsideAdapter(PoliteClient()).fetch(
-            "https://gall.dcinside.com/board/view/?id=a&no=1"
-        )
+DC_VIEW = "https://gall.dcinside.com/board/view/?id=testgall&no=7"
+
+
+def dc_comment(no: int, body: str, when: str, *, kind="comment", ip="", uid="", cls="") -> str:
+    text = f'<p class="usertxt ub-word">{body}</p>' if body else '<div class="comment_dccon"></div>'
+    return (
+        f'<li id="{kind}_li_{no}" class="ub-content {cls}"><div class="cmt_info">'
+        f'<span class="gall_writer" data-nick="가짜닉{no}" data-uid="{uid}" data-ip="{ip}"></span>'
+        f'{text}<span class="date_time">{when}</span></div></li>'
+    )
+
+
+def dc_view(*rows: str) -> str:
+    return f'<span class="title_subject">가짜 글</span><ul class="cmt_list">{"".join(rows)}</ul>'
+
+
+def dc_pages(*htmls: str, opened: list | None = None):
+    async def pages(url, http):
+        for i, html in enumerate(htmls):
+            if opened is not None:
+                opened.append(i)
+            yield html, i < len(htmls) - 1
+
+    return pages
+
+
+async def test_dc_comments_from_view_pages() -> None:
+    first = dc_view(
+        dc_comment(1, "첫 댓글<br>둘째 줄", "2026.01.02 03:04:05", ip="1.2"),
+        dc_comment(2, "답글", "2026.01.02 04:00:00", kind="reply", uid="someone"),
+        dc_comment(3, "", "2026.01.02 05:00:00"),
+        dc_comment(4, "광고", "2026.01.02 06:00:00", cls="dory"),
+    )
+    # 1번은 2쪽에 다시 나와도 한 번만 센다
+    second = dc_view(
+        dc_comment(1, "첫 댓글<br>둘째 줄", "2026.01.02 03:04:05"),
+        dc_comment(5, "마지막", "2026.01.03 00:00:00"),
+    )
+    res = await DCInsideAdapter(PoliteClient(), dc_pages(first, second)).fetch(DC_VIEW)
+    assert res.kind == "comment" and res.post.title == "가짜 글" and not res.limit_reached
+    assert [c.external_id for c in res.comments] == ["5", "2", "1"]  # 최신순
+    last, reply, top = res.comments
+    assert top.body == "첫 댓글\n둘째 줄" and reply.parent_external_id == "1"
+    assert reply.author_platform_id == "someone" and last.url == DC_VIEW
+
+
+async def test_dc_comments_stop_at_limit() -> None:
+    opened: list[int] = []
+    pages = [dc_view(dc_comment(i, f"글{i}", f"2026.01.0{i} 00:00:00")) for i in (1, 2, 3)]
+    res = await DCInsideAdapter(PoliteClient(), dc_pages(*pages, opened=opened)).fetch(
+        DC_VIEW, limit=2
+    )
+    assert len(res.comments) == 2 and res.limit_reached and opened == [0, 1]
+
+
+async def test_dc_comments_empty_and_unknown_page() -> None:
+    empty = await DCInsideAdapter(PoliteClient(), dc_pages(dc_view())).fetch(DC_VIEW)
+    assert empty.comments == []
+    with pytest.raises(CollectorError, match="알아보지 못했습니다"):
+        await DCInsideAdapter(PoliteClient(), dc_pages("<p>점검 중</p>")).fetch(DC_VIEW)
+
+
+@respx.mock
+async def test_dc_comments_respect_robots() -> None:
+    respx.get("https://gall.dcinside.com/robots.txt").mock(
+        return_value=httpx.Response(200, text="User-agent: *\nDisallow: /board/view/?id=testgall")
+    )
+    with pytest.raises(RobotsDisallowedError):
+        await DCInsideAdapter(PoliteClient()).fetch(DC_VIEW)
+
+
+def test_dc_short_dates() -> None:
+    now = datetime(2026, 1, 5, tzinfo=KST)
+    assert _comment_time("01.04 10:20:30", now) == datetime(2026, 1, 4, 10, 20, 30, tzinfo=KST)
+    assert _comment_time("12.31 10:00:00", now) == datetime(2025, 12, 31, 10, tzinfo=KST)
+    assert _comment_time("", now) is None

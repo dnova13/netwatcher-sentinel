@@ -51,12 +51,40 @@ class FetchResult:
     kind: ItemKind = "comment"  # 이 수집의 항목 종류
 
 
+# 링크로 읽지 못한 이유의 종류. 화면이 안내문을 고르는 데 쓴다 (web/src/local/linkFailure.ts)
+FailReason = Literal[
+    "robots_site",  # robots.txt 가 사이트 전체를 막음
+    "robots_page",  # robots.txt 가 이 주소만 막음
+    "blocked",  # 사이트가 요청을 거절함 (403·429)
+    "captcha",  # 사람인지 확인을 요구함
+    "unknown_site",  # 읽는 방법을 아직 만들지 않은 사이트
+    "unsupported_page",  # 아는 사이트지만 읽을 수 없는 종류의 주소
+    "layout",  # 화면 구조를 알아보지 못함
+    "not_found",  # 삭제되었거나 주소가 틀림
+    "comments_off",  # 댓글을 막아 둔 글
+    "network",  # 연결하지 못함
+    "site_error",  # 사이트 쪽 오류
+    "api_key",  # API 키가 없거나 잘못됨
+    "quota",  # API 하루 한도
+    "other",
+]
+
+
 class CollectorError(Exception):
     """재시도해도 소용없는 수집 실패 (영상 없음, 댓글 비활성화 등)."""
+
+    reason: FailReason = "other"
+
+    def __init__(self, message: str = "", reason: FailReason | None = None) -> None:
+        super().__init__(message)
+        if reason is not None:
+            self.reason = reason
 
 
 class QuotaExceededError(CollectorError):
     """플랫폼 쿼터 소진. 다음 날로 미룬다."""
+
+    reason = "quota"
 
 
 class Adapter(Protocol):

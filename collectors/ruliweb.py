@@ -78,7 +78,9 @@ class RuliwebAdapter:
     ) -> FetchResult:
         tree = parse((await http.get(url)).text)
         if tree.css_first(".board_main_view") is None:
-            raise CollectorError("글을 찾을 수 없습니다 (삭제되었거나 권한이 필요한 글).")
+            raise CollectorError(
+                "글을 찾을 수 없습니다 (삭제되었거나 권한이 필요한 글).", "not_found"
+            )
         regdate = tree.css_first(".regdate")
         post = PostRaw(
             external_id=self.external_id(url),
@@ -151,6 +153,12 @@ class RuliwebAdapter:
                     meta(tree, "og:title") or text_of(tree.css_first("title")) or ""
                 ).strip() or None
             rows = tree.css("tr.table_body")
+            if page == 1 and not rows:
+                raise CollectorError(
+                    "루리웹 글 목록을 찾지 못했습니다. 게시판이 없거나 화면 구조가 바뀌었을 수 "
+                    "있습니다.",
+                    "layout",
+                )
             new = 0
             for row in rows:
                 classes = (row.attributes.get("class") or "").split()
